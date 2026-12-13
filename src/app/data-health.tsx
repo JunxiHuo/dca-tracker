@@ -27,7 +27,7 @@ import { useSchwabAuthStatus, useSchwabReauthorize } from '@/hooks/useSchwabAuth
 import type { SchwabAuthStatus } from '@/lib/schwab';
 import { supabase } from '@/lib/supabase';
 import { backfillTrackedTargets, type BackfillRunProgress } from '@/lib/trackedSymbols';
-import { isoDateInNewYork } from '@/lib/nyse-calendar';
+import { addIsoDays, isoDateInNewYork } from '@/lib/nyse-calendar';
 import { getSelectedBenchmark } from '@/lib/settings';
 import { cn } from '@/lib/utils';
 import { LOCAL_MODE } from '@/lib/localMode';
@@ -801,7 +801,7 @@ function DemoDataPanel() {
 
 function buildCoverage(rows: TrackedSymbolCoverageRow[]): Coverage[] {
   const today = isoDateInNewYork(new Date());
-  const freshEnough = addDays(today, -10);
+  const freshEnough = addIsoDays(today, -10);
   return rows.map((row) => {
     const points = row.daily_rows;
     const adjustedPoints = row.adjusted_rows;
@@ -828,7 +828,7 @@ function buildCoverage(rows: TrackedSymbolCoverageRow[]): Coverage[] {
     } else if (row.backfill_status === 'partial' || row.missing_days > 0) {
       status = 'warn';
       note = `缺 ${row.missing_days} 个交易日`;
-    } else if (requiredStart && first && first > addDays(requiredStart, 7)) {
+    } else if (requiredStart && first && first > addIsoDays(requiredStart, 7)) {
       status = 'bad';
       note = '起始覆盖不足';
     } else if (priceMaxDate && priceMaxDate < freshEnough) {
@@ -871,11 +871,6 @@ function normalizeCoverageRow(row: TrackedSymbolCoverageRpcRow): TrackedSymbolCo
     missing_days: Number(row.missing_days) || 0,
     coverage: Number(row.coverage) || 0,
   };
-}
-
-function addDays(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d) + n * 86_400_000).toISOString().slice(0, 10);
 }
 
 function positionLabel(value: string) {

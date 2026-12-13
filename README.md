@@ -45,16 +45,8 @@ npm run dev:local
 
 ## Verification
 
-```bash
-npm run test:finance
-npm run test:email-reminder
-npm run test:quote-status
-npm run typecheck
-npm run build
-```
-
-There is no lint script. CI installs the root and both Worker lockfiles and runs
-the same checks.
+The [CI workflow](./.github/workflows/ci.yml) lists the checks and their order.
+For offline verification, use the [development runbook](./docs/runbooks/development.md).
 
 ## Documentation
 

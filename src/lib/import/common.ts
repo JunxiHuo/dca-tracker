@@ -35,17 +35,10 @@ export function parseDelimited(text: string, delimiter: ImportDelimiter): CsvTab
     skipEmptyLines: false,
   });
   return {
-    rows: result.data.map((row) => row.map((cell) => String(cell ?? ''))),
+    rows: result.data,
     errors: result.errors,
     delimiter,
   };
-}
-
-export function findHeader(
-  rows: string[][],
-  matches: (row: string[]) => boolean,
-): number {
-  return rows.findIndex(matches);
 }
 
 export function normalizeHeader(value: string): string {
@@ -116,10 +109,9 @@ export function parseDecimal(value: string | undefined, maxPlaces: number): stri
     .replace(/^\((.*)\)$/, '-$1');
   if (!/^[+-]?\d+(?:\.\d+)?$/.test(normalized)) return null;
   const unsigned = normalized.replace(/^[+-]/, '');
-  const [, fraction = ''] = unsigned.split('.');
-  if (fraction.length > maxPlaces) return null;
-  const negative = normalized.startsWith('-');
   const [whole, fractional = ''] = unsigned.split('.');
+  if (fractional.length > maxPlaces) return null;
+  const negative = normalized.startsWith('-');
   const cleanWhole = whole.replace(/^0+(?=\d)/, '') || '0';
   const cleanFraction = fractional.replace(/0+$/, '');
   if (cleanWhole === '0' && cleanFraction === '') return '0';
@@ -252,28 +244,19 @@ export function buildImportPreview(
   options: AuditOptions = {},
 ): ImportPreview {
   const existing = options.existing_import_keys ?? new Set<string>();
+  const statusCounts: Record<ImportRowStatus, number> = { import: 0, duplicate: 0, ignore: 0, block: 0 };
+  const errors: string[] = [];
+  const inFileDuplicateWarnings: string[] = [];
   const rows = parsed.rows.map((row) => {
-    const duplicate = row.default_status === 'import'
-      && !!row.item
-      && existing.has(row.item.import_key);
-    return {
-      ...row,
-      status: duplicate ? 'duplicate' : row.default_status,
-    } as const;
+    const status = row.default_status === 'import' && row.item && existing.has(row.item.import_key)
+      ? 'duplicate' : row.default_status;
+    statusCounts[status] += 1;
+    if (status === 'block') errors.push(`第 ${row.source_index} 行：${row.reason ?? '无法导入'}`);
+    if (row.item && row.item.duplicate_ordinal > 1) {
+      inFileDuplicateWarnings.push(`第 ${row.source_index} 行与前面某行完全相同，按第 ${row.item.duplicate_ordinal} 笔重复成交保留。`);
+    }
+    return { ...row, status } as const;
   });
-  const statusCounts: Record<ImportRowStatus, number> = {
-    import: 0,
-    duplicate: 0,
-    ignore: 0,
-    block: 0,
-  };
-  for (const row of rows) statusCounts[row.status] += 1;
-  const errors = rows
-    .filter((row) => row.status === 'block')
-    .map((row) => `第 ${row.source_index} 行：${row.reason ?? '无法导入'}`);
-  const inFileDuplicateWarnings = rows
-    .filter((row) => row.item && row.item.duplicate_ordinal > 1)
-    .map((row) => `第 ${row.source_index} 行与前面某行完全相同，按第 ${row.item!.duplicate_ordinal} 笔重复成交保留。`);
   const reconciliation = buildPreviewReconciliation(normalized, rows, options);
   const reconciliationWarnings = reconciliationWarningsFor(reconciliation, parsed.detection);
   return {

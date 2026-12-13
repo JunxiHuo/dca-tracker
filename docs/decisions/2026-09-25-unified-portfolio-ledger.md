@@ -14,13 +14,10 @@ money was external:
 | TWR, excess, share page | SQL V1 cache (`adjusted_proxy_v1`) | inferred from trades ("unfunded buy"), deposits ignored |
 | XIRR | `buildXirrEvents` | deposits + allocations; withdrawals ignored |
 
-On the owner's real IBKR ledger this produced TWR −73.74% next to a positive
-total return. The curve fell from −0.24% to −58.37% on 2026-06-04, the day of
-the first SIVE buy: V1 compared that day's NAV against the previous NAV of
-$3.03 (a sliver of SGOV) while treating the $99.61 buy as a same-day flow, so
-any gap between the fill and the valuation price was charged to the $3 base.
-The NAV bridge read amounts from the percentage-only cache, found zeros
-everywhere, and reported "恒等式校验通过".
+The previous NAV could be much smaller than a new same-day position, so
+pricing the fill-to-close move against the previous NAV distorted the return.
+The NAV bridge also read amount fields from a percentage-only cache and
+reported reconciliation on an empty amount series.
 
 ## Decision
 

@@ -11,6 +11,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -27,6 +29,21 @@ jobs:
       - name: Install email worker dependencies
         run: npm ci --prefix workers/email-cron
 
+      - name: Repository boundaries
+        run: npm run test:repo-policy
+
+      - name: Migration history
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            echo 'No prior commit on initial push; run migration shape checks below.'
+          else
+            node scripts/verify-repository-policy.mjs --base "$BASE_SHA"
+          fi
+          npm run test:migration-numbering
+          npm run test:migration-overloads
+
       - name: Financial fixtures
         run: npm run test:finance
 
@@ -39,10 +56,10 @@ jobs:
       - name: Public share privacy
         run: npm run test:share-privacy
 
-      - name: Property tests
-        run: npm run test:properties
+      - name: Ledger property tests
+        run: npm run test:properties:ledger
 
-      - name: Import adapters
+      - name: Import adapters and properties
         run: npm run test:portfolio-import
 
       - name: IBKR YTD import
@@ -53,6 +70,15 @@ jobs:
 
       - name: Schwab market data
         run: npm run test:schwab
+
+      - name: UI behavior and Worker cache parity
+        run: npm run test:ui
+
+      - name: ETF look-through and holdings
+        run: npm run test:etf-holdings
+
+      - name: NYSE calendar parity
+        run: npm run test:nyse-calendar-sync
 
       - name: Typecheck
         run: npm run typecheck

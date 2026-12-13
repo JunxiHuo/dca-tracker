@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { cashEventChip, ledgerEventChip, tradeEventChip, LEDGER_EVENT_KINDS } from '../src/lib/ledgerEvents.ts';
+import { todayLocalIso } from '../src/lib/format.ts';
 import { countLedgerEventKinds, retainedRowReasons, summarizeImportReceipt } from '../src/lib/import/receipt.ts';
 import { enterMotionProps } from '../src/lib/motionPrefs.ts';
 import { DEFAULT_TXN_SORT, nextSort, sortTransactions } from '../src/lib/ledgerSort.ts';
 import { exposureBarCutoff } from '../src/lib/exposureDisplay.ts';
+
+assert.equal(todayLocalIso(new Date('2026-12-31T15:59:59Z')), '2026-12-31');
+assert.equal(todayLocalIso(new Date('2026-12-31T16:00:00Z')), '2027-01-01');
 
 const countExposureBars = (weights, width, limit) => {
   const cutoff = exposureBarCutoff(weights, width, limit);

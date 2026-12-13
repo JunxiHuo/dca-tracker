@@ -12,9 +12,9 @@ import { ChevronDown, ChevronLeft, ChevronRight, Info } from '@/components/icons
 import { Card } from '@/components/ui/card';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { EmptyState } from '@/components/EmptyState';
-import { changeColor } from '@/lib/format';
+import { changeColor, signedPct } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { HistoryPoint, RangeKey } from '@/lib/calc/history';
+import { sliceByRange, type HistoryPoint, type RangeKey } from '@/lib/calc/history';
 
 const MAX_CHART_POINTS = 720;
 
@@ -40,19 +40,15 @@ interface Props {
   emptyDescription?: string;
 }
 
-type PerfRow = {
+type ChartRow = {
   date: string;
   spyPeriodReturn: number;
   portfolioPeriodReturn: number;
   spyCumulativeReturn: number;
   portfolioCumulativeReturn: number;
   excessCumulativeReturn: number;
-};
-
-type ChartRow = PerfRow & {
   spyCumulativePct: number;
   portfolioCumulativePct: number;
-  excessCumulativePct: number;
 };
 
 const RANGE_OPTIONS: ReadonlyArray<{ value: RangeKey; label: string }> = [
@@ -64,9 +60,7 @@ const RANGE_OPTIONS: ReadonlyArray<{ value: RangeKey; label: string }> = [
   { value: 'ALL', label: 'All' },
 ];
 
-export function IbkrPerformancePanel(props: Props) {
-  return <PerformancePanel {...props} />;
-}
+export { PerformancePanel as IbkrPerformancePanel };
 
 export function PerformancePanel({
   history,
@@ -85,36 +79,39 @@ export function PerformancePanel({
   const [infoOpen, setInfoOpen] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
 
-  const performanceRows = useMemo(() => buildPerformanceRows(history), [history]);
   const filteredRanges = RANGE_OPTIONS.filter((r) => availableRanges.includes(r.value));
   const safeRange = filteredRanges.find((r) => r.value === range)
     ? range
     : (filteredRanges[filteredRanges.length - 1]?.value ?? range);
-  const visibleRows = useMemo(() => sliceRowsByRange(performanceRows, safeRange), [performanceRows, safeRange]);
-  const fullChartRows = useMemo<ChartRow[]>(() => {
-    if (visibleRows.length === 0) return [];
-    // Re-base cumulative returns to the first visible point so a sub-period
-    // (e.g. YTD) starts the curve at 0% instead of carrying the all-time
-    // cumulative return forward. The period (daily) returns are untouched, and
-    // the period metrics use the same rebased rows as the curve.
+  const visibleRows = useMemo(() => sliceByRange(history, safeRange), [history, safeRange]);
+  const chartRows = useMemo<ChartRow[]>(() => {
     const base = visibleRows[0];
-    return visibleRows.map((row) => {
-      const portfolioCum = (1 + row.portfolioCumulativeReturn) / (1 + base.portfolioCumulativeReturn) - 1;
-      const spyCum = (1 + row.spyCumulativeReturn) / (1 + base.spyCumulativeReturn) - 1;
-      const excessCum = (1 + portfolioCum) / (1 + spyCum) - 1;
+    if (!base) return [];
+    // Sample the chart only. Daily returns still use the preceding trading day,
+    // even at the left edge of the range. The table keeps the full history.
+    const count = Math.min(MAX_CHART_POINTS, visibleRows.length);
+    const last = visibleRows.length - 1;
+    const step = last / Math.max(1, count - 1);
+    const start = history.length - visibleRows.length;
+    return Array.from({ length: count }, (_, i) => {
+      const index = i === count - 1 ? last : Math.round(i * step);
+      const row = visibleRows[index];
+      const prev = history[start + index - 1];
+      const portfolio = (1 + row.returnPctUser) / (1 + base.returnPctUser) - 1;
+      const spy = (1 + row.returnPctSpy) / (1 + base.returnPctSpy) - 1;
       return {
-        ...row,
-        portfolioCumulativeReturn: portfolioCum,
-        spyCumulativeReturn: spyCum,
-        excessCumulativeReturn: excessCum,
-        spyCumulativePct: spyCum * 100,
-        portfolioCumulativePct: portfolioCum * 100,
-        excessCumulativePct: excessCum * 100,
+        date: row.date,
+        spyPeriodReturn: prev ? periodReturn(prev.returnPctSpy, row.returnPctSpy) : 0,
+        portfolioPeriodReturn: prev ? periodReturn(prev.returnPctUser, row.returnPctUser) : 0,
+        portfolioCumulativeReturn: portfolio,
+        spyCumulativeReturn: spy,
+        excessCumulativeReturn: (1 + portfolio) / (1 + spy) - 1,
+        spyCumulativePct: spy * 100,
+        portfolioCumulativePct: portfolio * 100,
       };
     });
-  }, [visibleRows]);
-  const chartRows = useMemo(() => downsampleChartRows(fullChartRows, MAX_CHART_POINTS), [fullChartRows]);
-  const periodEnd = fullChartRows.at(-1);
+  }, [history, visibleRows]);
+  const periodEnd = chartRows.at(-1);
   const dateLabel = visibleRows.length > 0
     ? `${visibleRows[0].date} 至 ${visibleRows[visibleRows.length - 1].date}`
     : '暂无日期范围';
@@ -329,7 +326,7 @@ function PeriodSummary({ dateLabel, end, showBenchmark, benchmarkLabel }: {
           <div key={label} className="min-w-0">
             <div className="text-[10px] text-muted-foreground sm:text-xs">{label}</div>
             <div className={cn('mt-1 font-num text-lg font-semibold tnum sm:text-3xl', value == null ? 'text-muted-foreground' : changeColor(value))}>
-              {value == null ? '—' : formatSignedPct(value)}
+              {value == null ? '—' : signedPct(value)}
             </div>
           </div>
         ))}
@@ -465,7 +462,7 @@ function Row({
         <span className="text-muted-foreground">{label}</span>
       </span>
       <span className={cn('tnum', bold && 'font-semibold', changeColor(value))}>
-        {formatSignedPct(value)}
+        {signedPct(value)}
       </span>
     </div>
   );
@@ -515,17 +512,17 @@ function PerformanceDetailTable({
   page,
   onPageChange,
 }: {
-  tableRows: PerfRow[];
+  tableRows: HistoryPoint[];
   showBenchmark: boolean;
   benchmarkLabel: string;
   page: number;
   onPageChange: (page: number) => void;
 }) {
   const pageSize = 10;
-  const orderedRows = useMemo(() => tableRows.slice().reverse(), [tableRows]);
-  const pageCount = Math.max(1, Math.ceil(orderedRows.length / pageSize));
+  const pageCount = Math.max(1, Math.ceil(tableRows.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
-  const pageRows = orderedRows.slice(safePage * pageSize, safePage * pageSize + pageSize);
+  const end = tableRows.length - safePage * pageSize;
+  const pageRows = tableRows.slice(Math.max(0, end - pageSize), end).reverse();
 
   return (
     <div className="border-t border-border">
@@ -545,24 +542,27 @@ function PerformanceDetailTable({
             </tr>
           </thead>
           <tbody>
-            {pageRows.map((row) => (
-              <tr key={row.date} className="border-b border-border last:border-0 hover:bg-surface-elevated/40">
-                <td className="px-4 py-2 text-left tnum">{row.date}</td>
-                {showBenchmark && (
-                  <td className={cn('hidden px-4 py-2 text-right tnum sm:table-cell', changeColor(row.spyCumulativeReturn))}>
-                    {formatSignedPct(row.spyCumulativeReturn)}
+            {pageRows.map((row) => {
+              const excess = periodReturn(row.returnPctSpy, row.returnPctUser);
+              return (
+                <tr key={row.date} className="border-b border-border last:border-0 hover:bg-surface-elevated/40">
+                  <td className="px-4 py-2 text-left tnum">{row.date}</td>
+                  {showBenchmark && (
+                    <td className={cn('hidden px-4 py-2 text-right tnum sm:table-cell', changeColor(row.returnPctSpy))}>
+                      {signedPct(row.returnPctSpy)}
+                    </td>
+                  )}
+                  <td className={cn('px-4 py-2 text-right font-medium tnum', changeColor(row.returnPctUser))}>
+                    {signedPct(row.returnPctUser)}
                   </td>
-                )}
-                <td className={cn('px-4 py-2 text-right font-medium tnum', changeColor(row.portfolioCumulativeReturn))}>
-                  {formatSignedPct(row.portfolioCumulativeReturn)}
-                </td>
-                {showBenchmark && (
-                  <td className={cn('hidden px-4 py-2 text-right tnum sm:table-cell', changeColor(row.excessCumulativeReturn))}>
-                    {formatSignedPct(row.excessCumulativeReturn)}
-                  </td>
-                )}
-              </tr>
-            ))}
+                  {showBenchmark && (
+                    <td className={cn('hidden px-4 py-2 text-right tnum sm:table-cell', changeColor(excess))}>
+                      {signedPct(excess)}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -621,48 +621,6 @@ function AxisTick({ x, y, payload }: { x?: number; y?: number; payload?: { value
   );
 }
 
-function buildPerformanceRows(history: HistoryPoint[]): PerfRow[] {
-  return history.map((point, index) => {
-    const prev = index > 0 ? history[index - 1] : null;
-    const spyPeriod = prev ? periodReturn(prev.returnPctSpy, point.returnPctSpy) : 0;
-    const portfolioPeriod = prev ? periodReturn(prev.returnPctUser, point.returnPctUser) : 0;
-    const excessCum = excessReturn(point.returnPctUser, point.returnPctSpy);
-    return {
-      date: point.date,
-      spyPeriodReturn: spyPeriod,
-      portfolioPeriodReturn: portfolioPeriod,
-      spyCumulativeReturn: point.returnPctSpy,
-      portfolioCumulativeReturn: point.returnPctUser,
-      excessCumulativeReturn: excessCum,
-    };
-  });
-}
-
-function excessReturn(portfolio: number, benchmark: number): number {
-  const denom = 1 + benchmark;
-  if (!Number.isFinite(denom) || Math.abs(denom) < 1e-9) return 0;
-  const value = (1 + portfolio) / denom - 1;
-  return Number.isFinite(value) ? value : 0;
-}
-
-function sliceRowsByRange(rows: PerfRow[], range: RangeKey): PerfRow[] {
-  if (range === 'ALL' || rows.length === 0) return rows;
-  const last = rows[rows.length - 1];
-  if (range === 'YTD') {
-    const startOfYear = `${last.date.slice(0, 4)}-01-01`;
-    return rows.filter((row) => row.date >= startOfYear);
-  }
-  const days = { '1M': 30, '3M': 92, '6M': 184, '1Y': 365 }[range];
-  const cutoff = addDays(last.date, -days);
-  return rows.filter((row) => row.date >= cutoff);
-}
-
-function addDays(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  const ms = Date.UTC(y, m - 1, d) + n * 86_400_000;
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
 function periodReturn(prevCumulative: number, currentCumulative: number): number {
   const base = 1 + prevCumulative;
   if (!Number.isFinite(base) || Math.abs(base) < 1e-9) return 0;
@@ -698,25 +656,4 @@ function roundDown(value: number) {
 
 function roundUp(value: number) {
   return Math.ceil(value * 2) / 2;
-}
-
-function formatSignedPct(value: number) {
-  if (!Number.isFinite(value)) return '—';
-  const pct = value * 100;
-  const sign = pct > 0 ? '+' : '';
-  return `${sign}${pct.toFixed(2)}%`;
-}
-
-function downsampleChartRows(rows: ChartRow[], maxPoints: number) {
-  if (rows.length <= maxPoints) return rows;
-  // Always keep first and last point, sample evenly from the middle.
-  // Guarantees result.length <= maxPoints.
-  const result: ChartRow[] = [rows[0]];
-  const n = rows.length;
-  const step = (n - 1) / (maxPoints - 1);
-  for (let i = 1; i < maxPoints - 1; i++) {
-    result.push(rows[Math.round(i * step)]);
-  }
-  result.push(rows[n - 1]);
-  return result;
 }

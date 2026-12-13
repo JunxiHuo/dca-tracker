@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { calculateBrokerCashBalance } from '../src/lib/calc/cashBalance.ts';
 import { totalTradeFunding } from '../src/lib/calc/history.ts';
 import {
+  buildSchwabDepositImportDiff,
   buildSchwabImportDiff,
   buildSchwabEtfCashPlan,
   classifySchwabSymbol,
@@ -300,6 +301,21 @@ const appendDiff = buildSchwabImportDiff(duplicate.rows, existing, 'append');
 assert.equal(appendDiff.unchanged.length, 1);
 assert.equal(appendDiff.added.length, 1);
 assert.equal(appendDiff.removed.length, 0);
+
+// Import keys take priority over date/amount. A match consumes the ID in both indexes.
+const deposit = parsedTab.deposits[0];
+const booked = { usd_in_date: deposit.deposit_date, usd_amount: deposit.amount };
+const deposits = [deposit, { ...deposit, import_key: 'other' }, deposit];
+const bookedDeposits = [
+  { ...booked, id: 'b', import_source: 'schwab', import_key: deposit.import_key },
+  { ...booked, id: 'a' },
+];
+const matches = buildSchwabDepositImportDiff(deposits, bookedDeposits, 'append');
+assert.deepEqual(matches.unchanged.map((match) => match.existingId), ['b', 'a']);
+assert.deepEqual(matches.added, [deposits[2]]);
+assert.deepEqual(buildSchwabDepositImportDiff(deposits, bookedDeposits, 'reset_all'), {
+  added: deposits, unchanged: [], removed: bookedDeposits,
+});
 
 const resetDiff = buildSchwabImportDiff(
   [duplicate.rows[0]],

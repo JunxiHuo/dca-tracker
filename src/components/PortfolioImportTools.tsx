@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { memo, useRef, useState, type ChangeEvent, type MutableRefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -31,7 +31,7 @@ import { refreshLedgerShareCache } from '@/lib/etfHoldings';
 import { LOCAL_MODE } from '@/lib/localMode';
 import { useAccounts, useCashflows } from '@/hooks/usePortfolio';
 import { normalizeSymbol } from '@/lib/symbols';
-import { classifySchwabSymbol, type SchwabSymbolClassification } from '@/lib/schwabTransactions';
+import { classifySchwabSymbol } from '@/lib/schwabTransactions';
 import etfHoldings from '@/data/etf-holdings.json';
 import { ledgerEventChip } from '@/lib/ledgerEvents';
 import {
@@ -46,6 +46,7 @@ import {
   rowFieldEdits,
   summarizeImportReceipt,
   type AuditOptions,
+  type ImportInput,
   type ImportMode,
   type ImportPreview,
   type ImportPreviewRow,
@@ -59,6 +60,7 @@ import type {
   PortfolioLedgerImportResult,
 } from '@/lib/database.types';
 
+type FixDraft = Partial<Record<ImportRowField, string>>;
 type TxnRow = Database['public']['Tables']['transactions']['Row'];
 
 interface Props {
@@ -139,12 +141,11 @@ export function PortfolioImportTools({ transactions }: Props) {
   const [mode, setMode] = useState<ImportMode>('append');
   const [previewHasLedger, setPreviewHasLedger] = useState(false);
   const [fileInfo, setFileInfo] = useState<FileInfo | null>(null);
-  const [rawText, setRawText] = useState<string | null>(null);
+  const [fileData, setFileData] = useState<{ input: ImportInput; adapter: PortfolioImportAdapter } | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const [source, setSource] = useState<ImportSource | null>(null);
-  const [classifications, setClassifications] = useState<Record<string, SchwabSymbolClassification>>({});
-  const [classifying, setClassifying] = useState(false);
-  const classificationRunRef = useRef(0);
+  const activeAdapter = fileData?.adapter ?? null;
+  const source = activeAdapter?.source;
+  const fileRun = useRef(0);
   const [parsing, setParsing] = useState(false);
   const [confirmScope, setConfirmScope] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -153,35 +154,8 @@ export function PortfolioImportTools({ transactions }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [step, setStep] = useState<ImportStep>('upload');
   const [fixingRow, setFixingRow] = useState<number | null>(null);
-  const [fixDraft, setFixDraft] = useState<Partial<Record<ImportRowField, string>>>({});
-
-  // Re-detected from the parsed text rather than kept in state: it is only
-  // needed to re-run one row through the adapter's own rules when the user
-  // fixes it, the same re-detection `rebuildPreview` already does on a mode
-  // change.
-  const activeAdapter: PortfolioImportAdapter | null = useMemo(() => {
-    if (!rawText || !source) return null;
-    return detectPortfolioImportAdapter({ text: rawText, fileName: fileInfo?.name });
-  }, [rawText, source, fileInfo?.name]);
-
-  const existingKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const row of transactions) {
-      if (row.import_source && row.import_key) keys.add(`${row.import_source}|${row.import_key}`);
-    }
-    for (const row of cashflows) {
-      if (row.import_source && row.import_key) keys.add(`${row.import_source}|${row.import_key}`);
-    }
-    return keys;
-  }, [cashflows, transactions]);
-
-  function keysForSource(nextSource: ImportSource): ReadonlySet<string> {
-    return new Set(
-      [...existingKeys]
-        .filter((key) => key.startsWith(`${nextSource}|`))
-        .map((key) => key.slice(nextSource.length + 1)),
-    );
-  }
+  // Keep a draft across wizard steps without re-rendering the file on every key.
+  const fixDraft = useRef<FixDraft>({});
 
   function auditOptions(nextMode: ImportMode, nextSource: ImportSource): AuditOptions {
     // The statement anchor needs the account's full current ledger; while it
@@ -189,21 +163,21 @@ export function PortfolioImportTools({ transactions }: Props) {
     const ledgerReady = !cashflowsLoading && !cashflowsError && !accounts.isLoading && !accounts.isError;
     setPreviewHasLedger(ledgerReady);
     const accountIds = new Set((accounts.data ?? []).filter((account) => account.broker === nextSource).map((account) => account.id));
+    const keys = new Set<string>();
+    for (const row of transactions) if (row.import_source === nextSource && row.import_key) keys.add(row.import_key);
+    for (const row of cashflows) if (row.import_source === nextSource && row.import_key) keys.add(row.import_key);
     return {
       mode: nextMode,
-      existing_import_keys: keysForSource(nextSource),
+      existing_import_keys: keys,
       account_ledger: ledgerReady ? accountLedgerEntries(transactions, cashflows, nextSource, accountIds) : undefined,
     };
   }
 
   function clearState() {
     setFileInfo(null);
-    setRawText(null);
+    fileRun.current += 1;
+    setFileData(null);
     setPreview(null);
-    setSource(null);
-    classificationRunRef.current += 1;
-    setClassifications({});
-    setClassifying(false);
     setMode('append');
     setConfirmScope(false);
     setResult(null);
@@ -211,34 +185,24 @@ export function PortfolioImportTools({ transactions }: Props) {
     setNotice(null);
     setParsing(false);
     setStep('upload');
-    setFixingRow(null);
-    setFixDraft({});
+    cancelRowFix();
   }
 
   function rebuildPreview(nextMode: ImportMode) {
-    if (!rawText || !source) return;
-    const adapter = detectPortfolioImportAdapter({ text: rawText, fileName: fileInfo?.name });
-    if (!adapter || adapter.source !== source) {
-      setError('文件格式状态已失效，请重新选择文件。');
-      return;
-    }
-    const nextPreview = adapter.audit(
-      { text: rawText, fileName: fileInfo?.name },
-      auditOptions(nextMode, source),
-    );
-    setPreview(applyAssetPolicy(nextPreview));
-    setFixingRow(null);
-    setFixDraft({});
+    if (!fileData) return;
+    const { input, adapter } = fileData;
+    setPreview(adapter.audit(input, auditOptions(nextMode, adapter.source)));
+    cancelRowFix();
   }
 
   function startRowFix(sourceIndex: number) {
     setFixingRow(sourceIndex);
-    setFixDraft({});
+    fixDraft.current = {};
   }
 
   function cancelRowFix() {
     setFixingRow(null);
-    setFixDraft({});
+    fixDraft.current = {};
   }
 
   function commitRowFix(sourceIndex: number) {
@@ -247,13 +211,12 @@ export function PortfolioImportTools({ transactions }: Props) {
       activeAdapter,
       preview,
       sourceIndex,
-      fixDraft,
+      fixDraft.current,
       auditOptions(mode, source),
     );
     if (!rebuilt) return;
-    setPreview(applyAssetPolicy(rebuilt));
-    setFixingRow(null);
-    setFixDraft({});
+    setPreview(rebuilt);
+    cancelRowFix();
   }
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -267,11 +230,11 @@ export function PortfolioImportTools({ transactions }: Props) {
     }
 
     setParsing(true);
-    const classificationRun = classificationRunRef.current + 1;
-    classificationRunRef.current = classificationRun;
+    const run = fileRun.current;
     try {
-      const text = await file.text();
-      const adapter = detectPortfolioImportAdapter({ text, fileName: file.name });
+      const input = { text: await file.text(), fileName: file.name };
+      if (run !== fileRun.current) return;
+      const adapter = detectPortfolioImportAdapter(input);
       if (!adapter) {
         setError('未识别到支持的组合交易文件格式。');
         return;
@@ -280,35 +243,15 @@ export function PortfolioImportTools({ transactions }: Props) {
         setError('这是 TradingView 组合文件：它由手工录入，只作为导出目标，不写入账本。请导入 Schwab / IBKR 券商文件，再用「导出 TradingView」生成可导入 TradingView 的文件。');
         return;
       }
-      setRawText(text);
-      setSource(adapter.source);
-      const nextPreview = adapter.audit(
-        { text, fileName: file.name },
-        auditOptions('append', adapter.source),
-      );
+      const nextPreview = adapter.audit(input, auditOptions('append', adapter.source));
+      setFileData({ input, adapter });
       setPreview(nextPreview);
       setStep('mode');
-      const descriptions = new Map<string, string>();
-      for (const transaction of transactions) {
-        if (transaction.source_description) descriptions.set(normalizeSymbol(transaction.ticker), transaction.source_description);
-      }
-      for (const trade of nextPreview.trades) {
-        if (trade.source_description) descriptions.set(normalizeSymbol(trade.ticker), trade.source_description);
-      }
-      const symbols = [...new Set(nextPreview.rows
-        .filter((row) => row.item && ('side' in row.item || ('event_type' in row.item && !!row.item.ticker)))
-        .map((row) => normalizeSymbol(row.item && 'ticker' in row.item ? row.item.ticker ?? '' : '')))].filter(Boolean);
-      setClassifying(symbols.length > 0);
-      const resolved = await resolveClassifications(symbols, descriptions);
-      if (classificationRun === classificationRunRef.current) {
-        setClassifications(resolved);
-        setPreview(applyAssetPolicy(nextPreview));
-      }
     } catch (parseError) {
+      if (run !== fileRun.current) return;
       setError(parseError instanceof Error ? parseError.message : '文件读取失败。');
     } finally {
-      if (classificationRun === classificationRunRef.current) setClassifying(false);
-      setParsing(false);
+      if (run === fileRun.current) setParsing(false);
     }
   }
 
@@ -368,8 +311,7 @@ export function PortfolioImportTools({ transactions }: Props) {
     }
   }
 
-  const hasAssetRows = !!preview
-    && preview.rows.some((row) => row.item && ('side' in row.item || ('event_type' in row.item && !!row.item.ticker)));
+  const hasAssetRows = !!preview && (preview.trades.length > 0 || preview.cash_events.some((event) => !!event.ticker));
 
   const steps: ImportStep[] = hasAssetRows
     ? ['upload', 'mode', 'assets', 'review', 'commit']
@@ -377,11 +319,7 @@ export function PortfolioImportTools({ transactions }: Props) {
   const stepIndex = Math.max(0, steps.indexOf(step));
   const goNext = () => setStep(steps[Math.min(stepIndex + 1, steps.length - 1)]);
   const goBack = () => setStep(steps[Math.max(stepIndex - 1, 0)]);
-  const canAdvance = step === 'upload'
-    ? !!preview && !parsing
-    : step === 'assets'
-      ? !classifying
-      : true;
+  const canAdvance = step !== 'upload' || (!!preview && !parsing);
 
   const blockedRows = preview?.status_counts.block ?? 0;
   const importableRows = preview?.status_counts.import ?? 0;
@@ -393,7 +331,6 @@ export function PortfolioImportTools({ transactions }: Props) {
     && (mode !== 'append' || preview.status_counts.import > 0)
     && preview.errors.length === 0
     && !parsing
-    && !classifying
     && !importing
     && (mode === 'append' || confirmScope);
 
@@ -541,19 +478,11 @@ export function PortfolioImportTools({ transactions }: Props) {
                           ? `只删除并重建 ${sourceLabel} 的导入记录，手工记录和其他来源不受影响。`
                           : '删除当前用户全部交易、现金事件和资金批次后重建，必须再次确认。'}
                     </p>
-                    {classifying && (
-                      <p className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
-                        <LoaderCircle className="h-3.5 w-3.5 animate-spin" />正在读取证券信息，识别结果只用于提示，不影响导入。
-                      </p>
-                    )}
                   </div>
               )}
 
               {preview && step === 'assets' && hasAssetRows && (
-                    <AssetReview
-                      rows={preview.rows}
-                      classifications={classifications}
-                    />
+                <AssetReview preview={preview} transactions={transactions} />
               )}
 
               {preview && step === 'review' && (
@@ -575,7 +504,6 @@ export function PortfolioImportTools({ transactions }: Props) {
                     fixDraft={fixDraft}
                     onStartFix={startRowFix}
                     onCancelFix={cancelRowFix}
-                    onFieldChange={(field, value) => setFixDraft((prev) => ({ ...prev, [field]: value }))}
                     onApplyFix={commitRowFix}
                   />
                 </>
@@ -860,14 +788,13 @@ function ReconciliationMetric({ label, value }: { label: string; value: string }
 interface RowFixProps {
   adapter: PortfolioImportAdapter | null;
   fixingSourceIndex: number | null;
-  fixDraft: Partial<Record<ImportRowField, string>>;
+  fixDraft: MutableRefObject<FixDraft>;
   onStartFix: (sourceIndex: number) => void;
   onCancelFix: () => void;
-  onFieldChange: (field: ImportRowField, value: string) => void;
   onApplyFix: (sourceIndex: number) => void;
 }
 
-function ImportRows({ rows, adapter, fixingSourceIndex, fixDraft, onStartFix, onCancelFix, onFieldChange, onApplyFix }: { rows: ImportPreviewRow[] } & RowFixProps) {
+function ImportRows({ rows, adapter, fixingSourceIndex, ...fix }: { rows: ImportPreviewRow[] } & RowFixProps) {
   return (
     <section className="min-w-0 space-y-2" aria-labelledby="portfolio-import-rows-title">
       <div className="flex items-center justify-between gap-2">
@@ -892,13 +819,8 @@ function ImportRows({ rows, adapter, fixingSourceIndex, fixDraft, onStartFix, on
             <ImportRow
               key={`${row.source_index}-${row.action}-${row.reason ?? ''}`}
               row={row}
-              fixable={isRowFixable(adapter, row)}
               editing={fixingSourceIndex === row.source_index}
-              fixDraft={fixDraft}
-              onStartFix={onStartFix}
-              onCancelFix={onCancelFix}
-              onFieldChange={onFieldChange}
-              onApplyFix={onApplyFix}
+              fix={isRowFixable(adapter, row) ? fix : undefined}
             />
           ))}
         </div>
@@ -907,41 +829,32 @@ function ImportRows({ rows, adapter, fixingSourceIndex, fixDraft, onStartFix, on
   );
 }
 
-function ImportRow({ row, fixable, editing, fixDraft, onStartFix, onCancelFix, onFieldChange, onApplyFix }: {
+const ImportRow = memo(function ImportRow({ row, editing, fix }: {
   row: ImportPreviewRow;
-  fixable: boolean;
   editing: boolean;
-  fixDraft: Partial<Record<ImportRowField, string>>;
-  onStartFix: (sourceIndex: number) => void;
-  onCancelFix: () => void;
-  onFieldChange: (field: ImportRowField, value: string) => void;
-  onApplyFix: (sourceIndex: number) => void;
+  fix?: Omit<RowFixProps, 'adapter' | 'fixingSourceIndex'>;
 }) {
   const meta = STATUS_META[row.status];
-  const Icon = meta.icon;
-  const eventKind = row.item ? ('side' in row.item ? row.item.side : row.item.event_type) : null;
+  const summary = itemSummary(row);
+  const chip = row.item && ledgerEventChip('side' in row.item ? row.item.side : row.item.event_type);
   return (
-    <div className="border-b border-border last:border-b-0">
+    <div className="border-b border-border last:border-b-0 [content-visibility:auto] [contain-intrinsic-block-size:auto_48px]">
       <div role="row" className="grid grid-cols-[3.25rem_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5 px-3 py-2.5 sm:grid-cols-[3.5rem_8rem_5rem_minmax(12rem,1fr)_minmax(10rem,1fr)] sm:items-center sm:gap-2">
         <span role="cell" className="tnum text-muted-foreground">{row.source_index || '文件'}</span>
         <span role="cell" className="min-w-0 truncate" title={row.action}>{row.action || '未知'}</span>
         <span role="cell"><StatusBadge tone={meta.tone} dot>{meta.label}</StatusBadge></span>
         <span role="cell" className="col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 leading-5 text-muted-foreground sm:col-span-1">
-          {eventKind && (
-            <StatusBadge tone={ledgerEventChip(eventKind).tone} className="shrink-0">
-              {ledgerEventChip(eventKind).label}
-            </StatusBadge>
-          )}
-          <span className="min-w-0 break-words tnum sm:truncate" title={itemSummary(row)}>{itemSummary(row)}</span>
+          {chip && <StatusBadge tone={chip.tone} className="shrink-0">{chip.label}</StatusBadge>}
+          <span className="min-w-0 break-words tnum sm:truncate" title={summary}>{summary}</span>
         </span>
         <span role="cell" className={cn('col-span-2 min-w-0 break-words leading-5 sm:col-span-1', row.status === 'block' ? 'text-loss' : 'text-muted-foreground')}>
           {row.reason ?? '可写入'}
-          {fixable && !editing && (
+          {fix && !editing && (
             <>
               {' '}
               <button
                 type="button"
-                onClick={() => onStartFix(row.source_index)}
+                onClick={() => fix.onStartFix(row.source_index)}
                 className="font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 修正此行
@@ -949,12 +862,13 @@ function ImportRow({ row, fixable, editing, fixDraft, onStartFix, onCancelFix, o
             </>
           )}
         </span>
-        <Icon className="sr-only" aria-hidden="true" />
       </div>
-      {editing && <RowFixForm row={row} draft={fixDraft} onFieldChange={onFieldChange} onCancel={onCancelFix} onApply={() => onApplyFix(row.source_index)} />}
+      {editing && fix && (
+        <RowFixForm row={row} draft={fix.fixDraft} onCancel={fix.onCancelFix} onApply={() => fix.onApplyFix(row.source_index)} />
+      )}
     </div>
   );
-}
+});
 
 /**
  * The inline fix form for one blocked row. Every field starts pre-filled
@@ -963,14 +877,14 @@ function ImportRow({ row, fixable, editing, fixDraft, onStartFix, onCancelFix, o
  * original text stays visible under each edited field — a fix is always a
  * visible edit on top of the source row, never a silent replacement of it.
  */
-function RowFixForm({ row, draft, onFieldChange, onCancel, onApply }: {
+function RowFixForm({ row, draft, onCancel, onApply }: {
   row: ImportPreviewRow;
-  draft: Partial<Record<ImportRowField, string>>;
-  onFieldChange: (field: ImportRowField, value: string) => void;
+  draft: MutableRefObject<FixDraft>;
   onCancel: () => void;
   onApply: () => void;
 }) {
-  const edits = rowFieldEdits(row, draft);
+  const [values, setValues] = useState(() => draft.current);
+  const edits = rowFieldEdits(row, values);
   return (
     // The row list is an ARIA table, so the form has to sit in a row/cell pair.
     // Dropped straight into the table it would expose its inputs and buttons as
@@ -988,7 +902,10 @@ function RowFixForm({ row, draft, onFieldChange, onCancel, onApply }: {
               id={`row-fix-${row.source_index}-${field}`}
               type="text"
               value={current}
-              onChange={(event) => onFieldChange(field, event.target.value)}
+              onChange={(event) => {
+                draft.current = { ...values, [field]: event.target.value };
+                setValues(draft.current);
+              }}
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             {current !== original && (
@@ -1103,23 +1020,20 @@ function ImportReceipt({
   );
 }
 
-function applyAssetPolicy(preview: ImportPreview): ImportPreview {
-  return preview;
-}
-
-function AssetReview({
-  rows,
-  classifications,
-}: {
-  rows: ImportPreview['rows'];
-  classifications: Record<string, SchwabSymbolClassification>;
-}) {
-  const tradeRows = rows.filter((row) => row.item && ('side' in row.item || ('event_type' in row.item && !!row.item.ticker)));
-  const symbols = [...new Set(tradeRows
-    .map((row) => {
-      const item = row.item;
-      return item && 'ticker' in item ? normalizeSymbol(item.ticker ?? '') : '';
-    }))].filter(Boolean).sort();
+// Classification is local and descriptive. Only the asset step needs it.
+function AssetReview({ preview, transactions }: Props & { preview: ImportPreview }) {
+  const descriptions = new Map<string, string>();
+  for (const row of transactions) {
+    if (row.source_description) descriptions.set(normalizeSymbol(row.ticker), row.source_description);
+  }
+  const tickers = new Set<string>();
+  for (const trade of preview.trades) {
+    const ticker = normalizeSymbol(trade.ticker);
+    tickers.add(ticker);
+    if (trade.source_description) descriptions.set(ticker, trade.source_description);
+  }
+  for (const event of preview.cash_events) if (event.ticker) tickers.add(normalizeSymbol(event.ticker));
+  const symbols = [...tickers].filter(Boolean).sort();
   return (
     <section className="space-y-2" aria-labelledby="portfolio-import-assets-title">
       <div className="flex items-center justify-between gap-2">
@@ -1129,7 +1043,9 @@ function AssetReview({
       <p className="text-xs leading-5 text-muted-foreground">识别结果只用于提示；ETF、个股、非美市场证券和未分类代码都会继续写入组合账本。</p>
       <div className="divide-y divide-border rounded-lg border border-border">
         {symbols.map((ticker) => {
-          const classification: SchwabSymbolClassification = classifications[ticker] ?? 'unknown';
+          const classification = classifySchwabSymbol({
+            ticker, description: descriptions.get(ticker), knownEtfSymbols: KNOWN_ETF_SYMBOLS,
+          });
           return (
             <div key={ticker} className="flex flex-wrap items-center gap-2 px-3 py-2.5 sm:flex-nowrap">
               <span className="min-w-16 font-num text-sm font-semibold">{ticker}</span>
@@ -1145,23 +1061,6 @@ function AssetReview({
       </div>
     </section>
   );
-}
-
-async function resolveClassifications(
-  symbols: string[],
-  descriptions: Map<string, string>,
-): Promise<Record<string, SchwabSymbolClassification>> {
-  // Classification is deliberately local-only. It is descriptive metadata;
-  // unknown, foreign-market and individual-stock symbols remain importable.
-  const pairs = symbols.map((rawTicker) => {
-    const ticker = normalizeSymbol(rawTicker);
-    return [ticker, classifySchwabSymbol({
-      ticker,
-      description: descriptions.get(ticker),
-      knownEtfSymbols: KNOWN_ETF_SYMBOLS,
-    })] as const;
-  });
-  return Object.fromEntries(pairs);
 }
 
 function ReceiptMetric({ label, value }: { label: string; value: number }) {

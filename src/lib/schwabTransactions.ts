@@ -1,4 +1,5 @@
 import Papa from 'papaparse';
+import { normalizeAction, normalizeHeader, normalizeTicker, parseDelimited } from './import/common.ts';
 import type { LedgerCashEventType } from './import/types.ts';
 
 export const SCHWAB_HEADERS = [
@@ -151,9 +152,9 @@ export interface SchwabExportCashflow {
   cashflow_kind?: LedgerCashEventType;
 }
 
-type ParsedTable = {
+export type SchwabTable = {
   delimiter: SchwabDelimiter;
-  data: string[][];
+  rows: string[][];
   errors: Papa.ParseError[];
   headerIndex: number;
   format: 'schwab' | 'portfolio_csv';
@@ -184,8 +185,7 @@ const SCHWAB_DEPOSIT_ACTIONS = new Set([
 ]);
 
 export function parseSchwabTransactions(text: string): SchwabParseResult {
-  const normalizedText = text.replace(/^\uFEFF/, '');
-  const parsed = chooseParsedTable(normalizedText);
+  const parsed = chooseSchwabTable(text, true);
   if (!parsed) {
     return {
       delimiter: null,
@@ -207,7 +207,7 @@ export function parseSchwabTransactions(text: string): SchwabParseResult {
   const validRows: Omit<SchwabImportRow, 'duplicate_ordinal' | 'import_key'>[] = [];
   const validDeposits: Omit<SchwabDepositImportRow, 'duplicate_ordinal' | 'import_key'>[] = [];
   const validAllocations: Omit<SchwabStockAllocationImportRow, 'duplicate_ordinal' | 'import_key'>[] = [];
-  const body = parsed.data.slice(parsed.headerIndex + 1);
+  const body = parsed.rows.slice(parsed.headerIndex + 1);
 
   if (body.length > MAX_ROWS) {
     errors.push({ message: `文件超过 ${MAX_ROWS} 行上限。` });
@@ -371,13 +371,13 @@ export function parseSchwabTransactions(text: string): SchwabParseResult {
 }
 
 function parsePortfolioCsvTransactions(
-  parsed: ParsedTable,
+  parsed: SchwabTable,
   errors: SchwabParseError[],
 ): SchwabParseResult {
   const ignored: SchwabIgnoredRow[] = [];
   const validRows: Omit<SchwabImportRow, 'duplicate_ordinal' | 'import_key'>[] = [];
   const validDeposits: Omit<SchwabDepositImportRow, 'duplicate_ordinal' | 'import_key'>[] = [];
-  const body = parsed.data.slice(parsed.headerIndex + 1);
+  const body = parsed.rows.slice(parsed.headerIndex + 1);
 
   if (body.length > MAX_ROWS) {
     errors.push({ message: `文件超过 ${MAX_ROWS} 行上限。` });
@@ -483,39 +483,25 @@ function parsePortfolioCsvTransactions(
 }
 
 function finalizeParseResult(
-  parsed: ParsedTable,
+  parsed: SchwabTable,
   errors: SchwabParseError[],
   ignored: SchwabIgnoredRow[],
   validRows: Omit<SchwabImportRow, 'duplicate_ordinal' | 'import_key'>[],
   validDeposits: Omit<SchwabDepositImportRow, 'duplicate_ordinal' | 'import_key'>[],
   validAllocations: Omit<SchwabStockAllocationImportRow, 'duplicate_ordinal' | 'import_key'>[],
 ): SchwabParseResult {
-  const duplicateCounts = new Map<string, number>();
-  const rows = validRows.map((row) => {
-    const identity = schwabIdentity(row);
-    const duplicateOrdinal = (duplicateCounts.get(identity) ?? 0) + 1;
-    duplicateCounts.set(identity, duplicateOrdinal);
-    return {
-      ...row,
-      duplicate_ordinal: duplicateOrdinal,
-      import_key: schwabImportKey(row, duplicateOrdinal),
-    };
-  });
-  const deposits = finalizeDepositRows(validDeposits);
-  const allocations = finalizeAllocationRows(validAllocations);
-
   return {
     delimiter: parsed.delimiter,
     headerRow: parsed.headerIndex + 1,
-    rows,
-    deposits,
-    allocations,
+    rows: withImportKeys(validRows, schwabIdentity),
+    deposits: withImportKeys(validDeposits, schwabDepositIdentity),
+    allocations: withImportKeys(validAllocations, schwabStockAllocationIdentity),
     ignored,
     errors,
   };
 }
 
-function parseTableErrors(parsed: ParsedTable): SchwabParseError[] {
+function parseTableErrors(parsed: SchwabTable): SchwabParseError[] {
   return parsed.errors
     .filter((error) => error.type === 'Quotes')
     .map((error) => ({
@@ -566,7 +552,7 @@ export function buildSchwabEtfCashPlan(input: {
     };
   }
 
-  const deposits = finalizeDepositRows(input.deposits);
+  const deposits = withImportKeys(input.deposits, schwabDepositIdentity);
   const grossDeposits = sumCash(deposits.map((row) => row.amount));
   const errors: SchwabParseError[] = [];
   const warnings: SchwabParseError[] = [];
@@ -597,16 +583,16 @@ export function buildSchwabEtfCashPlan(input: {
     stockCash = roundCash(Math.max(stockCash - totals.buys, 0));
     if (funding > CASH_TOLERANCE_USD) stockFundingByDate.set(date, funding);
   }
-  const generatedAllocations = finalizeAllocationRows([...stockFundingByDate].map(([date, funding], index) => ({
+  const generatedAllocations = withImportKeys([...stockFundingByDate].map(([date, funding], index) => ({
     source_index: stockSourceIndexByDate.get(date) ?? MAX_ROWS + index + 1,
     allocation_date: date,
     source_action: 'Stock Allocation' as const,
     source_description: '排除个股净投入',
     amount: roundCash(-funding),
-  })));
+  })), schwabStockAllocationIdentity);
   const allocations = input.stockRows.length > 0
     ? generatedAllocations
-    : finalizeAllocationRows(input.allocations ?? []);
+    : withImportKeys(input.allocations ?? [], schwabStockAllocationIdentity);
   const excludedStockFunding = roundCash(-sumCash(allocations.map((row) => row.amount)));
   const adjustedDeposits = roundCash(grossDeposits - excludedStockFunding);
 
@@ -685,45 +671,50 @@ export function buildSchwabEtfCashPlan(input: {
   };
 }
 
+// Index each ID under all its match keys. Pop in ascending ID order and
+// consume it only once, even when both the import key and the amount match.
+function importDiff<Row, Existing extends { id: string }>(
+  incoming: Row[], existing: Existing[], mode: 'append' | 'reset_all',
+  existingKeys: (row: Existing) => string[], incomingKeys: (row: Row) => string[],
+) {
+  if (mode === 'reset_all') return { added: incoming, unchanged: [], removed: existing };
+
+  const candidates = new Map<string, string[]>();
+  for (const row of existing) {
+    for (const key of existingKeys(row)) {
+      const ids = candidates.get(key);
+      if (ids) ids.push(row.id);
+      else candidates.set(key, [row.id]);
+    }
+  }
+  for (const ids of candidates.values()) ids.sort((a, b) => a.localeCompare(b)).reverse();
+
+  const matched = new Set<string>();
+  const added: Row[] = [];
+  const unchanged: Array<{ row: Row; existingId: string }> = [];
+  for (const row of incoming) {
+    let existingId: string | undefined;
+    for (const key of incomingKeys(row)) {
+      const ids = candidates.get(key);
+      do { existingId = ids?.pop(); } while (existingId !== undefined && matched.has(existingId));
+      if (existingId !== undefined) break;
+    }
+    if (existingId === undefined) added.push(row);
+    else {
+      matched.add(existingId);
+      unchanged.push({ row, existingId });
+    }
+  }
+  return { added, unchanged, removed: [] };
+}
+
 export function buildSchwabImportDiff(
   incoming: SchwabImportRow[],
   existing: ExistingTransactionLike[],
   mode: 'append' | 'reset_all',
 ): SchwabImportDiff {
-  if (mode === 'reset_all') {
-    return {
-      added: incoming,
-      unchanged: [],
-      removed: existing,
-    };
-  }
-
-  const existingByIdentity = new Map<string, ExistingTransactionLike[]>();
-  for (const transaction of existing) {
-    const key = schwabIdentity(transaction);
-    const rows = existingByIdentity.get(key) ?? [];
-    rows.push(transaction);
-    existingByIdentity.set(key, rows);
-  }
-  for (const rows of existingByIdentity.values()) {
-    rows.sort((left, right) => left.id.localeCompare(right.id));
-  }
-
-  const matchedIds = new Set<string>();
-  const added: SchwabImportRow[] = [];
-  const unchanged: Array<{ row: SchwabImportRow; existingId: string }> = [];
-  for (const row of incoming) {
-    const candidates = existingByIdentity.get(schwabIdentity(row)) ?? [];
-    const match = candidates.find((candidate) => !matchedIds.has(candidate.id));
-    if (match) {
-      matchedIds.add(match.id);
-      unchanged.push({ row, existingId: match.id });
-    } else {
-      added.push(row);
-    }
-  }
-
-  return { added, unchanged, removed: [] };
+  const keys = (row: Parameters<typeof schwabIdentity>[0]) => [schwabIdentity(row)];
+  return importDiff(incoming, existing, mode, keys, keys);
 }
 
 export function buildSchwabDepositImportDiff(
@@ -731,50 +722,13 @@ export function buildSchwabDepositImportDiff(
   existing: ExistingCashflowLike[],
   mode: 'append' | 'reset_all',
 ): SchwabDepositImportDiff {
-  if (mode === 'reset_all') {
-    return {
-      added: incoming,
-      unchanged: [],
-      removed: existing,
-    };
-  }
-
-  const existingByImportKey = new Map<string, ExistingCashflowLike[]>();
-  const existingByIdentity = new Map<string, ExistingCashflowLike[]>();
-  for (const cashflow of existing) {
-    if (cashflow.import_source === 'schwab' && cashflow.import_key) {
-      const keyed = existingByImportKey.get(cashflow.import_key) ?? [];
-      keyed.push(cashflow);
-      existingByImportKey.set(cashflow.import_key, keyed);
-    }
-    if (cashflow.usd_in_date && Number(cashflow.usd_amount) > 0) {
-      const identity = existingDepositIdentity(cashflow);
-      const rows = existingByIdentity.get(identity) ?? [];
-      rows.push(cashflow);
-      existingByIdentity.set(identity, rows);
-    }
-  }
-  for (const rows of [...existingByImportKey.values(), ...existingByIdentity.values()]) {
-    rows.sort((left, right) => left.id.localeCompare(right.id));
-  }
-
-  const matchedIds = new Set<string>();
-  const added: SchwabDepositImportRow[] = [];
-  const unchanged: Array<{ row: SchwabDepositImportRow; existingId: string }> = [];
-  for (const row of incoming) {
-    const keyedCandidates = existingByImportKey.get(row.import_key) ?? [];
-    const identityCandidates = existingByIdentity.get(schwabDepositAmountIdentity(row)) ?? [];
-    const match = keyedCandidates.find((candidate) => !matchedIds.has(candidate.id))
-      ?? identityCandidates.find((candidate) => !matchedIds.has(candidate.id));
-    if (match) {
-      matchedIds.add(match.id);
-      unchanged.push({ row, existingId: match.id });
-    } else {
-      added.push(row);
-    }
-  }
-
-  return { added, unchanged, removed: [] };
+  const amountKey = (date: string, amount: number | string) => `${date}|${Number(amount).toFixed(CASH_DECIMAL_PLACES)}`;
+  return importDiff(incoming, existing, mode, (row) => {
+    const keys = [];
+    if (row.import_source === 'schwab' && row.import_key) keys.push(`key:${row.import_key}`);
+    if (row.usd_in_date && Number(row.usd_amount) > 0) keys.push(amountKey(row.usd_in_date, Number(row.usd_amount)));
+    return keys;
+  }, (row) => [`key:${row.import_key}`, amountKey(row.deposit_date, row.amount)]);
 }
 
 export function exportSchwabTransactions(
@@ -913,47 +867,25 @@ export function isSchwabDepositAction(action: string): boolean {
   return SCHWAB_DEPOSIT_ACTIONS.has(normalizeAction(action));
 }
 
-function chooseParsedTable(text: string): ParsedTable | null {
-  const candidates: ParsedTable[] = [];
+// The compatibility importer also accepts the six-column portfolio header.
+export function chooseSchwabTable(text: string, allowPortfolio = false): SchwabTable | null {
+  let best: SchwabTable | null = null;
   for (const delimiter of ['\t', ','] as const) {
-    const result = Papa.parse<string[]>(text, {
-      delimiter,
-      skipEmptyLines: false,
-    });
-    const data = result.data.map((row) => row.map((cell) => String(cell ?? '')));
-    const headerIndex = data.findIndex((row) => getHeaderFormat(row) !== null);
-    const format = headerIndex >= 0 ? getHeaderFormat(data[headerIndex]) : null;
-    if (format) {
-      candidates.push({
-        delimiter,
-        data,
-        errors: result.errors,
-        headerIndex,
-        format,
-      });
+    const { rows, errors } = parseDelimited(text, delimiter);
+    for (let i = 0; i < (best?.headerIndex ?? rows.length) && i < rows.length; i++) {
+      const row = rows[i];
+      const matches = (headers: string[]) => row.length >= headers.length
+        && headers.every((header, index) => normalizeHeader(row[index]) === header);
+      const format = matches(HEADER_SET) ? 'schwab'
+        : allowPortfolio && matches(PORTFOLIO_CSV_HEADER_SET) ? 'portfolio_csv' : null;
+      if (format) {
+        best = { delimiter, rows, errors, headerIndex: i, format };
+        break;
+      }
     }
+    if (best?.headerIndex === 0) break;
   }
-  return candidates.sort((left, right) => left.headerIndex - right.headerIndex)[0] ?? null;
-}
-
-function getHeaderFormat(row: string[]): ParsedTable['format'] | null {
-  if (
-    row.length >= SCHWAB_HEADERS.length
-    && HEADER_SET.every((header, index) => normalizeHeader(row[index]) === header)
-  ) {
-    return 'schwab';
-  }
-  if (
-    row.length >= PORTFOLIO_CSV_HEADERS.length
-    && PORTFOLIO_CSV_HEADER_SET.every((header, index) => normalizeHeader(row[index]) === header)
-  ) {
-    return 'portfolio_csv';
-  }
-  return null;
-}
-
-function normalizeHeader(value: string): string {
-  return value.replace(/^\uFEFF/, '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return best;
 }
 
 function padRow(row: string[], length: number): string[] {
@@ -965,14 +897,6 @@ function parseSide(action: string): 'buy' | 'sell' | null {
   if (normalized === 'buy') return 'buy';
   if (normalized === 'sell') return 'sell';
   return null;
-}
-
-function normalizeAction(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
-function normalizeTicker(value: string): string {
-  return value.trim().toUpperCase();
 }
 
 function normalizePortfolioTicker(value: string): string {
@@ -990,7 +914,7 @@ function parseMoneyNumber(value: string): number {
   return Number(normalized);
 }
 
-function decimalPlaces(value: string): number {
+export function decimalPlaces(value: string): number {
   const normalized = value.trim().replace(/\$/g, '').replace(/,/g, '').replace(/^\((.*)\)$/, '$1');
   const match = normalized.match(/\.(\d+)/);
   return match?.[1].length ?? 0;
@@ -1057,48 +981,12 @@ function sumCash(values: number[]): number {
   return roundCash(values.reduce((sum, value) => sum + value, 0));
 }
 
-function finalizeDepositRows(
-  rows: Array<Omit<SchwabDepositImportRow, 'duplicate_ordinal' | 'import_key'>
-    | SchwabDepositImportRow>,
-): SchwabDepositImportRow[] {
-  const duplicateCounts = new Map<string, number>();
+function withImportKeys<T>(rows: T[], identity: (row: T) => string) {
+  const counts = new Map<string, number>();
   return rows.map((row) => {
-    const identity = schwabDepositIdentity(row);
-    const duplicateOrdinal = (duplicateCounts.get(identity) ?? 0) + 1;
-    duplicateCounts.set(identity, duplicateOrdinal);
-    return {
-      ...row,
-      duplicate_ordinal: duplicateOrdinal,
-      import_key: schwabDepositImportKey(row, duplicateOrdinal),
-    };
+    const key = identity(row);
+    const ordinal = (counts.get(key) ?? 0) + 1;
+    counts.set(key, ordinal);
+    return { ...row, duplicate_ordinal: ordinal, import_key: `${key}|${ordinal}` };
   });
-}
-
-function finalizeAllocationRows(
-  rows: Array<Omit<SchwabStockAllocationImportRow, 'duplicate_ordinal' | 'import_key'>
-    | SchwabStockAllocationImportRow>,
-): SchwabStockAllocationImportRow[] {
-  const duplicateCounts = new Map<string, number>();
-  return rows.map((row) => {
-    const identity = schwabStockAllocationIdentity(row);
-    const duplicateOrdinal = (duplicateCounts.get(identity) ?? 0) + 1;
-    duplicateCounts.set(identity, duplicateOrdinal);
-    return {
-      ...row,
-      source_action: 'Stock Allocation',
-      duplicate_ordinal: duplicateOrdinal,
-      import_key: schwabStockAllocationImportKey(row, duplicateOrdinal),
-    };
-  });
-}
-
-function schwabDepositAmountIdentity(input: {
-  deposit_date: string;
-  amount: number | string;
-}): string {
-  return `${input.deposit_date}|${Number(input.amount).toFixed(CASH_DECIMAL_PLACES)}`;
-}
-
-function existingDepositIdentity(input: ExistingCashflowLike): string {
-  return `${input.usd_in_date}|${Number(input.usd_amount).toFixed(CASH_DECIMAL_PLACES)}`;
 }

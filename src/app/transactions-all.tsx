@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, PlusCircle, Search, X } from '@/components/icons';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -10,10 +10,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { DEFAULT_TXN_SORT, sortLedgerRows, TxnList, type TxnSort } from '@/components/TxnList';
+import { DEFAULT_TXN_SORT, sortLedgerRows, TxnList, TxnListSkeleton, type TxnSort } from '@/components/TxnList';
 import { useCashflows, useTransactions } from '@/hooks/usePortfolio';
 import { Card } from '@/components/ui/card';
 import { StatusBadge } from '@/components/StatusBadge';
+import type { CashflowRow } from '@/lib/database.types';
 import { cashEventChip } from '@/lib/ledgerEvents';
 import { changeColor, shortDate, signedUsd } from '@/lib/format';
 import { transactionCashAmount } from '@/lib/calc/transactionAmounts';
@@ -46,16 +47,9 @@ const KINDS = [
 type Side = (typeof SIDES)[number]['value'];
 type Kind = (typeof KINDS)[number]['value'];
 
-function toggle<T>(set: ReadonlySet<T>, value: T): Set<T> {
-  const next = new Set(set);
-  if (next.has(value)) next.delete(value);
-  else next.add(value);
-  return next;
-}
-
 export function TransactionsAllPage() {
-  const { data: txns = [] } = useTransactions();
-  const { data: cashRows = [] } = useCashflows();
+  const { data: txns = [], isPending: loadingTrades } = useTransactions();
+  const { data: cashRows = [], isPending: loadingCash } = useCashflows();
   const [q, setQ] = useState('');
   const [sides, setSides] = useState<ReadonlySet<Side>>(() => new Set());
   const [cashTypes, setCashTypes] = useState<ReadonlySet<CashType>>(() => new Set());
@@ -70,61 +64,38 @@ export function TransactionsAllPage() {
   const showTrades = cashTypes.size === 0 || sides.size > 0;
   const showCash = (sides.size === 0 || cashTypes.size > 0) && kinds.size === 0;
 
-  useEffect(() => {
-    setPage(1);
-  }, [q, sides, cashTypes, kinds, tickers, notesOnly]);
+  const needle = q.trim().toLowerCase();
+  const allTickers = useMemo(() => [...new Set(txns.map((t) => t.ticker))].sort(), [txns]);
+  const cash = useMemo(() => [...cashRows].sort((a, b) =>
+    (b.effective_date ?? b.cny_out_date).localeCompare(a.effective_date ?? a.cny_out_date)), [cashRows]);
+
+  // Format amounts and normalize text once per data change, not on each keystroke.
+  const cashText = useMemo(() => cash.map((row) => [
+    row.effective_date ?? row.cny_out_date, row.ticker, row.note, row.source_description,
+    cashEventChip(row.cashflow_kind).label, Number(row.usd_amount ?? 0).toFixed(2),
+  ].join(' ').toLowerCase()), [cash]);
+  const tradeText = useMemo(() => txns.map((t) => [
+    t.ticker, t.trade_date, t.note, transactionCashAmount(t).toFixed(2),
+    Number(t.price).toFixed(2), Number(t.shares).toFixed(4),
+  ].join(' ').toLowerCase()), [txns]);
 
   const filteredCash = useMemo(() => {
     if (!showCash) return [];
-    const needle = q.trim().toLowerCase();
-    const allowed = cashTypes.size === 0
-      ? null
-      : new Set(CASH_TYPES.filter((type) => cashTypes.has(type.value)).flatMap((type) => [...type.kinds] as string[]));
-    return cashRows
-      .filter((row) => {
-        if (allowed && !allowed.has(row.cashflow_kind)) return false;
-        if (tickers.size > 0 && !(row.ticker && tickers.has(row.ticker))) return false;
-        if (notesOnly && !(row.note ?? '').trim()) return false;
-        if (!needle) return true;
-        const hay = [
-          row.effective_date ?? row.cny_out_date,
-          row.ticker ?? '',
-          row.note ?? '',
-          row.source_description ?? '',
-          cashEventChip(row.cashflow_kind).label,
-          Number(row.usd_amount ?? 0).toFixed(2),
-        ].join(' ').toLowerCase();
-        return hay.includes(needle);
-      })
-      .sort((a, b) => (b.effective_date ?? b.cny_out_date).localeCompare(a.effective_date ?? a.cny_out_date));
-  }, [cashRows, showCash, cashTypes, tickers, notesOnly, q]);
-
-  const allTickers = useMemo(
-    () => Array.from(new Set(txns.map((t) => t.ticker))).sort(),
-    [txns],
-  );
+    const allowed = new Set<string>(CASH_TYPES.filter((type) => cashTypes.has(type.value)).flatMap((type) => type.kinds));
+    return cash.filter((row, i) =>
+      (!allowed.size || allowed.has(row.cashflow_kind))
+      && (!tickers.size || (row.ticker && tickers.has(row.ticker)))
+      && (!notesOnly || row.note?.trim())
+      && (!needle || cashText[i].includes(needle)));
+  }, [cash, cashText, showCash, cashTypes, tickers, notesOnly, needle]);
 
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     if (!showTrades) return [];
-    return txns.filter((t) => {
-      if (sides.size > 0 && !sides.has(t.side as Side)) return false;
-      if (kinds.size > 0 && !kinds.has(t.kind as Kind)) return false;
-      if (tickers.size > 0 && !tickers.has(t.ticker)) return false;
-      if (notesOnly && !(t.note ?? '').trim()) return false;
-      if (!needle) return true;
-      const cashAmount = transactionCashAmount(t);
-      const hay = [
-        t.ticker,
-        t.trade_date,
-        t.note ?? '',
-        cashAmount.toFixed(2),
-        Number(t.price).toFixed(2),
-        Number(t.shares).toFixed(4),
-      ].join(' ').toLowerCase();
-      return hay.includes(needle);
-    });
-  }, [txns, q, sides, kinds, tickers, notesOnly, showTrades]);
+    return txns.filter((t, i) =>
+      (!sides.size || sides.has(t.side)) && (!kinds.size || kinds.has(t.kind))
+      && (!tickers.size || tickers.has(t.ticker)) && (!notesOnly || t.note?.trim())
+      && (!needle || tradeText[i].includes(needle)));
+  }, [txns, tradeText, needle, sides, kinds, tickers, notesOnly, showTrades]);
 
   // Sort the whole filtered set, then paginate: a header must not reorder
   // only the rows that happen to be on screen.
@@ -136,6 +107,26 @@ export function TransactionsAllPage() {
   const pageEnd = Math.min(pageStart + PAGE_SIZE, filtered.length);
   const pageRows = useMemo(() => ordered.slice(pageStart, pageEnd), [ordered, pageStart, pageEnd]);
 
+  function choice<T extends string>(value: T, label: string, selected: ReadonlySet<T>, update: (set: Set<T>) => void) {
+    return (
+      <DropdownMenuCheckboxItem
+        key={value}
+        checked={selected.has(value)}
+        onSelect={(event) => event.preventDefault()}
+        onCheckedChange={(checked) => {
+          const next = new Set(selected);
+          if (checked) next.add(value);
+          else next.delete(value);
+          update(next);
+          setPage(1);
+        }}
+      >
+        {label}
+      </DropdownMenuCheckboxItem>
+    );
+  }
+
+  const pager = <PaginationControls page={safePage} pageCount={pageCount} onChange={setPage} />;
   return (
     <div className="workbench-page max-w-5xl space-y-3">
       <header className="workbench-intro">
@@ -147,8 +138,10 @@ export function TransactionsAllPage() {
         <div className="relative min-w-0 flex-1 sm:max-w-[320px]">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
+            type="search"
+            aria-label="搜索交易与现金事件"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => { setQ(e.target.value); setPage(1); }}
             placeholder="搜索：股票 / 日期 / 金额 / 备注"
             className="h-9 pl-9"
           />
@@ -156,47 +149,20 @@ export function TransactionsAllPage() {
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <FilterChip label="类型" count={sides.size + cashTypes.size}>
             <DropdownMenuLabel>交易</DropdownMenuLabel>
-            {SIDES.map(({ value, label }) => (
-              <DropdownMenuCheckboxItem
-                key={value}
-                checked={sides.has(value)}
-                onSelect={(event) => event.preventDefault()}
-                onCheckedChange={() => setSides((current) => toggle(current, value))}
-              >
-                {label}
-              </DropdownMenuCheckboxItem>
-            ))}
+            {SIDES.map(({ value, label }) => choice(value, label, sides, setSides))}
             <DropdownMenuSeparator />
             <DropdownMenuLabel>现金事件</DropdownMenuLabel>
-            {CASH_TYPES.map(({ value, label }) => (
-              <DropdownMenuCheckboxItem
-                key={value}
-                checked={cashTypes.has(value)}
-                onSelect={(event) => event.preventDefault()}
-                onCheckedChange={() => setCashTypes((current) => toggle(current, value))}
-              >
-                {label}
-              </DropdownMenuCheckboxItem>
-            ))}
+            {CASH_TYPES.map(({ value, label }) => choice(value, label, cashTypes, setCashTypes))}
           </FilterChip>
 
           <FilterChip label="策略" count={kinds.size + (notesOnly ? 1 : 0)}>
             <DropdownMenuLabel>建仓方式</DropdownMenuLabel>
-            {KINDS.map(({ value, label }) => (
-              <DropdownMenuCheckboxItem
-                key={value}
-                checked={kinds.has(value)}
-                onSelect={(event) => event.preventDefault()}
-                onCheckedChange={() => setKinds((current) => toggle(current, value))}
-              >
-                {label}
-              </DropdownMenuCheckboxItem>
-            ))}
+            {KINDS.map(({ value, label }) => choice(value, label, kinds, setKinds))}
             <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem
               checked={notesOnly}
               onSelect={(event) => event.preventDefault()}
-              onCheckedChange={() => setNotesOnly((value) => !value)}
+              onCheckedChange={() => { setNotesOnly((value) => !value); setPage(1); }}
             >
               仅带备注
             </DropdownMenuCheckboxItem>
@@ -205,16 +171,7 @@ export function TransactionsAllPage() {
           <FilterChip label="标的" count={tickers.size}>
             <DropdownMenuLabel>标的</DropdownMenuLabel>
             <div className="max-h-64 overflow-y-auto">
-              {allTickers.map((ticker) => (
-                <DropdownMenuCheckboxItem
-                  key={ticker}
-                  checked={tickers.has(ticker)}
-                  onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={() => setTickers((current) => toggle(current, ticker))}
-                >
-                  {ticker}
-                </DropdownMenuCheckboxItem>
-              ))}
+              {allTickers.map((ticker) => choice(ticker, ticker, tickers, setTickers))}
             </div>
           </FilterChip>
 
@@ -229,6 +186,7 @@ export function TransactionsAllPage() {
                 setKinds(new Set());
                 setTickers(new Set());
                 setNotesOnly(false);
+                setPage(1);
               }}
             >
               <X className="h-3.5 w-3.5" />
@@ -238,37 +196,22 @@ export function TransactionsAllPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <p className="tnum">
-          {filtered.length === 0 ? '0' : `${pageStart + 1}-${pageEnd}`} / {filtered.length} 条
-          {filtered.length !== txns.length && <span> · 全部 {txns.length} 条</span>}
-        </p>
-        <PaginationControls
-          page={safePage}
-          pageCount={pageCount}
-          canPrev={safePage > 1}
-          canNext={safePage < pageCount}
-          onPrev={() => setPage((p) => Math.max(1, p - 1))}
-          onNext={() => setPage((p) => Math.min(pageCount, p + 1))}
-        />
-      </div>
-
-      {showTrades && <TxnList rows={pageRows} emptyText="没有匹配的交易" sort={sort} onSortChange={setSort} />}
-
-      {filtered.length > PAGE_SIZE && (
-        <div className="flex justify-end">
-          <PaginationControls
-            page={safePage}
-            pageCount={pageCount}
-            canPrev={safePage > 1}
-            canNext={safePage < pageCount}
-            onPrev={() => setPage((p) => Math.max(1, p - 1))}
-            onNext={() => setPage((p) => Math.min(pageCount, p + 1))}
-          />
-        </div>
+      {showTrades && loadingTrades && <div className="min-h-screen"><TxnListSkeleton /></div>}
+      {showTrades && !loadingTrades && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <p className="tnum" aria-live="polite">
+              {filtered.length === 0 ? '0' : `${pageStart + 1}-${pageEnd}`} / {filtered.length} 条
+              {filtered.length !== txns.length && <span> · 全部 {txns.length} 条</span>}
+            </p>
+            {pager}
+          </div>
+          <TxnList rows={pageRows} emptyText="没有匹配的交易" sort={sort} onSortChange={setSort} />
+          {pageCount > 1 && <div className="flex justify-end">{pager}</div>}
+        </>
       )}
 
-      {showCash && (
+      {showCash && !loadingCash && (
         <section aria-labelledby="cash-events-title" className="space-y-2 pt-2">
           <h2 id="cash-events-title" className="text-sm font-semibold">
             现金事件 <span className="font-normal text-muted-foreground tnum">{filteredCash.length} 条</span>
@@ -277,21 +220,7 @@ export function TransactionsAllPage() {
             <p className="text-xs text-muted-foreground">没有匹配的现金事件。</p>
           ) : (
             <Card className="divide-y divide-border overflow-hidden p-0">
-              {filteredCash.map((row) => {
-                const chip = cashEventChip(row.cashflow_kind);
-                const amount = Number(row.usd_amount ?? 0);
-                const date = row.effective_date ?? row.usd_in_date ?? row.cny_out_date;
-                return (
-                  <div key={row.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                    <span className="w-12 shrink-0 text-xs text-muted-foreground tnum">{shortDate(date)}</span>
-                    <StatusBadge tone={chip.tone} dot className="shrink-0 text-[10px]">{chip.label}</StatusBadge>
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                      {[row.ticker, row.source_description ?? row.note, row.import_source ? row.import_source.toUpperCase() : '手工'].filter(Boolean).join(' · ')}
-                    </span>
-                    <span className={cn('shrink-0 font-medium tnum', changeColor(amount))}>{signedUsd(amount)}</span>
-                  </div>
-                );
-              })}
+              {filteredCash.map((row) => <CashEvent key={row.id} row={row} />)}
             </Card>
           )}
           <p className="text-[11px] text-muted-foreground">在「资金流水」中新增、编辑或删除现金事件。</p>
@@ -300,6 +229,22 @@ export function TransactionsAllPage() {
     </div>
   );
 }
+
+const CashEvent = memo(function CashEvent({ row }: { row: CashflowRow }) {
+  const chip = cashEventChip(row.cashflow_kind);
+  const amount = Number(row.usd_amount ?? 0);
+  const date = row.effective_date ?? row.usd_in_date ?? row.cny_out_date;
+  return (
+    <div className="flex items-center gap-3 px-4 py-2.5 text-sm [content-visibility:auto] [contain-intrinsic-block-size:auto_42px]">
+      <span className="w-12 shrink-0 text-xs text-muted-foreground tnum">{shortDate(date)}</span>
+      <StatusBadge tone={chip.tone} dot className="shrink-0 text-[10px]">{chip.label}</StatusBadge>
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+        {[row.ticker, row.source_description ?? row.note, row.import_source ? row.import_source.toUpperCase() : '手工'].filter(Boolean).join(' · ')}
+      </span>
+      <span className={cn('shrink-0 font-medium tnum', changeColor(amount))}>{signedUsd(amount)}</span>
+    </div>
+  );
+});
 
 /**
  * Reference affordance: filters read as "add a filter" chips rather than
@@ -338,30 +283,20 @@ function FilterChip({
   );
 }
 
-function PaginationControls({
-  page,
-  pageCount,
-  canPrev,
-  canNext,
-  onPrev,
-  onNext,
-}: {
+function PaginationControls({ page, pageCount, onChange }: {
   page: number;
   pageCount: number;
-  canPrev: boolean;
-  canNext: boolean;
-  onPrev: () => void;
-  onNext: () => void;
+  onChange: (page: number) => void;
 }) {
   return (
     <div className="flex items-center gap-2">
       <span className="tnum">第 {page} / {pageCount} 页 · 每页 {PAGE_SIZE} 条</span>
       <div className="flex items-center gap-1">
-        <Button type="button" variant="outline" size="sm" className="h-8 px-2" disabled={!canPrev} onClick={onPrev}>
+        <Button type="button" variant="outline" size="sm" className="h-8 px-2" disabled={page <= 1} onClick={() => onChange(page - 1)}>
           <ChevronLeft className="h-3.5 w-3.5" />
           上一页
         </Button>
-        <Button type="button" variant="outline" size="sm" className="h-8 px-2" disabled={!canNext} onClick={onNext}>
+        <Button type="button" variant="outline" size="sm" className="h-8 px-2" disabled={page >= pageCount} onClick={() => onChange(page + 1)}>
           下一页
           <ChevronRight className="h-3.5 w-3.5" />
         </Button>

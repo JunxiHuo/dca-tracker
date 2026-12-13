@@ -21,6 +21,7 @@
 // Gzip is the transfer proxy. Cloudflare Pages negotiates brotli when the
 // client offers it, which is smaller, so a gzip budget is the conservative one.
 
+import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
@@ -33,6 +34,11 @@ if (!existsSync(indexPath)) {
   console.error(`发布预算校验失败：找不到 ${indexPath}。先运行 npm run build。`);
   process.exit(1);
 }
+
+const redirectRules = readFileSync(join(DIST, '_redirects'), 'utf8')
+  .split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+assert.match(redirectRules.at(-1) ?? '', /^\/\*\s+\/index\.html\s+200$/,
+  'The Pages build must carry the SPA deep-link fallback');
 
 const html = readFileSync(indexPath, 'utf8');
 const { budget } = JSON.parse(readFileSync(BUDGET_FILE, 'utf8'));

@@ -1,4 +1,4 @@
-import { ibkrImportAdapter } from './ibkr.ts';
+import { hasIbkrHeader, ibkrImportAdapter } from './ibkr.ts';
 import { schwabLedgerImportAdapter } from './schwabLedger.ts';
 import { tradingViewImportAdapter } from './tradingview.ts';
 import type { ImportInput, PortfolioImportAdapter } from './types.ts';
@@ -51,5 +51,6 @@ export function isImportableSource(source: string): boolean {
 }
 
 export function detectPortfolioImportAdapter(input: ImportInput): PortfolioImportAdapter | null {
-  return portfolioImportAdapters.find((adapter) => adapter.detect(input).supported) ?? null;
+  return portfolioImportAdapters.find((adapter) =>
+    adapter === ibkrImportAdapter ? hasIbkrHeader(input) : adapter.detect(input).supported) ?? null;
 }

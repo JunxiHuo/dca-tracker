@@ -101,8 +101,8 @@ export async function refreshLedgerPerformanceForUser(
   }
 
   const ledger = buildLedger(transactions, cashflows);
-  const tickers = [...new Set(ledger.trades.map((trade) => trade.ticker))];
-  const earliest = [...ledger.trades.map((t) => t.date), ...ledger.cash.map((e) => e.date)].sort()[0];
+  const tickers = new Set(ledger.trades.map((trade) => trade.ticker));
+  const earliest = [ledger.trades[0]?.date, ledger.cash[0]?.date].sort()[0];
   if (!earliest) return { ...base, reason: 'no dated ledger rows' };
 
   const wanted = [...new Set([...tickers, benchmark])];
@@ -123,7 +123,7 @@ export async function refreshLedgerPerformanceForUser(
     if (row.ticker === benchmark && adjusted !== null && Number.isFinite(adjusted)) {
       benchmarkPrices.set(row.trade_date, adjusted);
     }
-    if (close === null || !Number.isFinite(close) || !tickers.includes(row.ticker)) continue;
+    if (close === null || !Number.isFinite(close) || !tickers.has(row.ticker)) continue;
     let daily = closes.get(row.ticker);
     if (!daily) {
       daily = new Map<string, number>();

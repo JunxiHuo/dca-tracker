@@ -1,6 +1,9 @@
 // Hand-rolled Database types matching supabase/migrations/0001_init.sql.
 // Regenerate via `supabase gen types typescript --project-id <id>` once the project exists.
 
+// Defaulted columns remain optional on insert. Derive their types from the row.
+type Insert<Row, RequiredKeys extends keyof Row> = Pick<Row, RequiredKeys> & Partial<Omit<Row, RequiredKeys>>;
+
 export interface FundingBatchRow {
   id: string;
   user_id: string;
@@ -9,14 +12,7 @@ export interface FundingBatchRow {
   planned_usd: number | null;
   created_at: string;
 }
-export interface FundingBatchInsert {
-  id?: string;
-  user_id: string;
-  label: string;
-  kind: 'dca' | 'lumpsum';
-  planned_usd?: number | null;
-  created_at?: string;
-}
+export type FundingBatchInsert = Insert<FundingBatchRow, 'user_id' | 'label' | 'kind'>;
 export type FundingBatchUpdate = Partial<FundingBatchInsert>;
 
 export type LedgerCashflowKind =
@@ -73,31 +69,9 @@ export interface CashflowRow {
   note: string | null;
   created_at: string;
 }
-export interface CashflowInsert {
-  id?: string;
-  user_id: string;
-  account_id?: string | null;
-  batch_id?: string | null;
-  cny_out_date: string;
-  cny_amount?: number | null;
-  usd_in_date?: string | null;
-  usd_amount?: number | null;
+export type CashflowInsert = Insert<Omit<CashflowRow, 'effective_date'>, 'user_id' | 'cny_out_date'> & {
   effective_date?: string;
-  ticker?: string | null;
-  source_currency?: string | null;
-  source_amount?: number | null;
-  fx_rate_to_usd?: number | null;
-  target_rate?: number | null;
-  fees_cny?: number;
-  fees_usd?: number;
-  cashflow_kind?: LedgerCashflowKind;
-  source_action?: string | null;
-  source_description?: string | null;
-  import_source?: string | null;
-  import_key?: string | null;
-  note?: string | null;
-  created_at?: string;
-}
+};
 export type CashflowUpdate = Partial<CashflowInsert>;
 
 export interface TransactionRow {
@@ -125,30 +99,7 @@ export interface TransactionRow {
   created_at: string;
   updated_at: string;
 }
-export interface TransactionInsert {
-  id?: string;
-  user_id: string;
-  account_id?: string | null;
-  batch_id?: string | null;
-  trade_date: string;
-  ticker: string;
-  side: 'buy' | 'sell';
-  price: number;
-  shares: number;
-  fees_usd?: number;
-  settled_amount_usd?: number | null;
-  source_currency?: string | null;
-  source_price?: number | null;
-  source_amount?: number | null;
-  fx_rate_to_usd?: number | null;
-  kind: 'dca' | 'lumpsum';
-  note?: string | null;
-  source_description?: string | null;
-  import_source?: string | null;
-  import_key?: string | null;
-  created_at?: string;
-  updated_at?: string;
-}
+export type TransactionInsert = Insert<TransactionRow, 'user_id' | 'trade_date' | 'ticker' | 'side' | 'price' | 'shares' | 'kind'>;
 export type TransactionUpdate = Partial<TransactionInsert>;
 
 export interface QuoteSnapshotRow {
@@ -162,17 +113,7 @@ export interface QuoteSnapshotRow {
   as_of_timestamp: string | null;
   updated_at: string;
 }
-export interface QuoteSnapshotInsert {
-  ticker: string;
-  price?: number | null;
-  prev_close?: number | null;
-  change?: number | null;
-  change_pct?: number | null;
-  market_state?: string | null;
-  source?: string | null;
-  as_of_timestamp?: string | null;
-  updated_at?: string;
-}
+export type QuoteSnapshotInsert = Insert<QuoteSnapshotRow, 'ticker'>;
 export type QuoteSnapshotUpdate = Partial<QuoteSnapshotInsert>;
 
 export interface TrackedSymbolRow {
@@ -188,7 +129,7 @@ export interface TrackedSymbolRow {
   created_at: string;
   updated_at: string;
 }
-export type TrackedSymbolInsert = Partial<Omit<TrackedSymbolRow, 'symbol'>> & { symbol: string };
+export type TrackedSymbolInsert = Insert<TrackedSymbolRow, 'symbol'>;
 export type TrackedSymbolUpdate = Partial<TrackedSymbolInsert>;
 
 /** 'report' is percentage-only; 'full' is the owner-authorized read-only view (0059). */
@@ -204,16 +145,7 @@ export interface ShareLinkRow {
   /** Absent before migration 0059, which treats every link as 'report'. */
   scope?: ShareScope;
 }
-export interface ShareLinkInsert {
-  token: string;
-  user_id: string;
-  expires_at?: string | null;
-  revoked?: boolean;
-  scope?: ShareScope;
-  created_at?: string;
-  access_count?: number;
-  last_accessed_at?: string | null;
-}
+export type ShareLinkInsert = Insert<ShareLinkRow, 'token' | 'user_id'>;
 export type ShareLinkUpdate = Partial<ShareLinkInsert>;
 
 export interface SettingsRow {
@@ -229,19 +161,7 @@ export interface SettingsRow {
   selected_benchmark: string;
   updated_at: string;
 }
-export interface SettingsInsert {
-  user_id: string;
-  target_usd?: number;
-  expected_annual_ret?: number;
-  monthly_dca_usd?: number | null;
-  email_enabled?: boolean;
-  email_to?: string | null;
-  cost_basis_default?: 'avg' | 'fifo';
-  watchlist?: string[];
-  benchmarks?: string[];
-  selected_benchmark?: string;
-  updated_at?: string;
-}
+export type SettingsInsert = Insert<SettingsRow, 'user_id'>;
 export type SettingsUpdate = Partial<SettingsInsert>;
 
 export interface EmailLogRow {
@@ -249,11 +169,7 @@ export interface EmailLogRow {
   ym: string;
   sent_at: string;
 }
-export interface EmailLogInsert {
-  user_id: string;
-  ym: string;
-  sent_at?: string;
-}
+export type EmailLogInsert = Insert<EmailLogRow, 'user_id' | 'ym'>;
 export type EmailLogUpdate = Partial<EmailLogInsert>;
 
 export type SharedPortfolio = {

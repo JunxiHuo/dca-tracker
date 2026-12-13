@@ -32,29 +32,9 @@ environment.
 
 ## Verify
 
-CI-equivalent checks:
-
-```bash
-npm run test:finance
-npm run test:email-reminder
-npm run test:quote-status
-npm run typecheck
-npm run build
-```
-
-When changing local mode:
-
-```bash
-npm run build:local
-```
-
-When changing UI behavior:
-
-```bash
-npm run test:ui
-```
-
-There is no lint script.
+The [CI workflow](../../.github/workflows/ci.yml) is the command list. It uses
+`build:local` so CI can run without deployment configuration. For focused
+checks, use the `test:*` scripts in [package.json](../../package.json).
 
 ## Smoke Test
 

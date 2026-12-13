@@ -7,6 +7,8 @@ type LogoLook =
   | { kind: 'mark'; src: string; light: boolean };
 
 const LOGO_PX = 96;
+// Only catalogued, bundled symbols reach the canvas. Analyze each logo once.
+const logoLooks = new Map<string, LogoLook>();
 
 /**
  * Logos come as full-bleed squares (own background), or as a mark on transparency
@@ -73,9 +75,9 @@ function analyzeLogo(img: HTMLImageElement): LogoLook | null {
 
 /** Reference row identity: the ticker's logo, or a text mark when none loads. */
 export function TickerAvatar({ ticker, className }: { ticker: string; className?: string }) {
-  const [failed, setFailed] = useState(false);
-  const [look, setLook] = useState<LogoLook | null>(null);
   const symbol = ticker.trim().toUpperCase();
+  const [failed, setFailed] = useState(false);
+  const [look, setLook] = useState(() => logoLooks.get(symbol));
   // Logos are bundled under public/ticker-logos for catalogued tickers only: no third-party
   // request is ever made, so no page (the public share included) discloses a ticker to anyone.
   const showLogo = !failed && getTickerName(symbol) !== undefined;
@@ -102,7 +104,10 @@ export function TickerAvatar({ ticker, className }: { ticker: string; className?
           referrerPolicy="no-referrer"
           className={cn('h-full w-full', look?.kind === 'filled' ? 'object-cover dark:brightness-90' : 'object-contain')}
           onLoad={(e) => {
-            if (!look) setLook(analyzeLogo(e.currentTarget) ?? { kind: 'mark', src: remote, light: false });
+            if (look) return;
+            const result = logoLooks.get(symbol) ?? analyzeLogo(e.currentTarget);
+            if (result) logoLooks.set(symbol, result);
+            setLook(result ?? { kind: 'mark', src: remote, light: false });
           }}
           onError={() => setFailed(true)}
         />

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   formatEtWindowInZone,
   getNewYorkClock,
+  getUsMarketSession,
   newYorkWallTime,
   zoneOffsetMinutes,
 } from '../src/lib/marketClock.ts';
@@ -43,14 +44,24 @@ assert.equal(formatEtWindowInZone({ startDate: '2026-10-31', start: 20 * 60, end
 assert.equal(formatEtWindowInZone(regular('2026-10-28'), 'Europe/London'), '13:30-20:00');
 assert.equal(formatEtWindowInZone(regular('2026-11-04'), 'Europe/London'), '14:30-21:00');
 
-// Worker session boundaries follow the New York wall clock in both seasons.
-assert.equal(usMarketSessionAt(new Date('2026-07-01T13:29:00Z')), 'pre_market');
-assert.equal(usMarketSessionAt(new Date('2026-07-01T13:30:00Z')), 'regular');
-assert.equal(usMarketSessionAt(new Date('2026-12-01T13:30:00Z')), 'pre_market', '13:30Z is 08:30 EST');
-assert.equal(usMarketSessionAt(new Date('2026-12-01T14:30:00Z')), 'regular');
-assert.equal(usMarketSessionAt(new Date('2026-12-01T20:59:00Z')), 'regular', '20:59Z is 15:59 EST');
-assert.equal(usMarketSessionAt(new Date('2026-12-01T21:00:00Z')), 'after_hours');
-assert.equal(usMarketSessionAt(new Date('2026-11-02T14:30:00Z')), 'regular', 'Monday after fall-back');
+// UI and quote Worker use the same New York boundaries, including weekends.
+for (const [instant, expected] of [
+  ['2026-07-01T13:29:00Z', 'pre_market'],
+  ['2026-07-01T13:30:00Z', 'regular'],
+  ['2026-07-03T14:00:00Z', 'closed'],
+  ['2026-11-02T14:30:00Z', 'regular'],
+  ['2026-12-01T13:30:00Z', 'pre_market'],
+  ['2026-12-01T14:30:00Z', 'regular'],
+  ['2026-12-01T20:59:00Z', 'regular'],
+  ['2026-12-01T21:00:00Z', 'after_hours'],
+  ['2026-12-05T01:00:00Z', 'closed'],
+  ['2026-12-07T01:00:00Z', 'overnight'],
+]) {
+  const now = new Date(instant);
+  assert.equal(usMarketSessionAt(now), expected, `Worker ${instant}`);
+  assert.equal(getUsMarketSession(now).key, expected, `UI ${instant}`);
+}
+assert.equal(getUsMarketSession(new Date('2026-12-07T06:00:00Z')).window.startDate, '2026-12-06');
 
 // Cron triggers: 22:15Z lands after the close in both seasons, and the
 // 04:10/05:10Z pair always sees the previous session as completed.

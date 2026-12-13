@@ -1,6 +1,6 @@
 import type { TransactionRow, CashflowRow } from '@/lib/database.types';
-import type { PriceMap } from '@/hooks/useDailyPrices';
-import { isoDateInNewYork } from '../nyse-calendar.ts';
+import type { PriceMap } from '@/lib/priceBackfill';
+import { addIsoDays, isoDateInNewYork } from '../nyse-calendar.ts';
 import { transactionCashAmount, transactionUsdPrice } from './transactionAmounts.ts';
 
 export const BENCHMARK_TICKER = 'SPY';
@@ -64,9 +64,8 @@ export function buildEquityHistory(input: BuildHistoryInput): HistoryPoint[] {
   const { transactions, prices, todayQuotes, todaySpyPrice, asOf } = input;
 
   // Earliest date to start the series from: earliest trade.
-  const tradeDates = transactions.map((t) => t.trade_date);
-  if (tradeDates.length === 0) return [];
-  const startIso = [...tradeDates].sort()[0];
+  if (transactions.length === 0) return [];
+  const startIso = transactions.reduce((first, t) => t.trade_date < first ? t.trade_date : first, transactions[0].trade_date);
 
   // Warn early if SPY isn't in the prices map — that means the benchmark line
   // will be flat and any benchmark line stuck at 0% bug in the UI starts here.
@@ -114,7 +113,7 @@ export function buildEquityHistory(input: BuildHistoryInput): HistoryPoint[] {
   // We iterate day-by-day to keep lastClose monotonically updated.
 
   const out: HistoryPoint[] = [];
-  for (let iso = startIso; iso <= todayIso; iso = addDays(iso, 1)) {
+  for (let iso = startIso; iso <= todayIso; iso = addIsoDays(iso, 1)) {
     // Update forward-fill for every ticker we know about (from prices map)
     for (const [ticker, dailyMap] of prices) {
       const c = dailyMap.get(iso);
@@ -244,12 +243,6 @@ export function totalTradeFunding(transactions: TransactionRow[]): number {
   return total;
 }
 
-function addDays(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  const ms = Date.UTC(y, m - 1, d) + n * 86_400_000;
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
 /** Slice the history to the requested range, anchored on the last point. */
 export type RangeKey = '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
 
@@ -261,7 +254,7 @@ export function sliceByRange(history: HistoryPoint[], range: RangeKey): HistoryP
     return history.filter((p) => p.date >= startOfYear);
   }
   const days = { '1M': 30, '3M': 92, '6M': 184, '1Y': 365 }[range];
-  const cutoff = addDays(last.date, -days);
+  const cutoff = addIsoDays(last.date, -days);
   return history.filter((p) => p.date >= cutoff);
 }
 
@@ -269,5 +262,7 @@ export function sliceByRange(history: HistoryPoint[], range: RangeKey): HistoryP
 export function availableRanges(history: HistoryPoint[]): RangeKey[] {
   if (history.length === 0) return ['ALL'];
   const all: RangeKey[] = ['1M', '3M', '6M', 'YTD', '1Y', 'ALL'];
-  return all.filter((r) => sliceByRange(history, r).length >= 5);
+  // Chronological history: only the last five observations can affect eligibility.
+  const tail = history.slice(-5);
+  return all.filter((r) => sliceByRange(tail, r).length >= 5);
 }

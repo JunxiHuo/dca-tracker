@@ -340,25 +340,15 @@ export interface LedgerSeries {
   tickerCurrency: Map<string, string>;
 }
 
-/** Latest value on or before a date, by binary search over sorted dates. */
+/** Calendar dates only advance. Live revaluations repeat the same terminal date. */
 function asOfLookup(series: ReadonlyMap<string, number> | undefined) {
   const entries = series
-    ? [...series.entries()].filter(([, value]) => Number.isFinite(value) && value > 0).sort((a, b) => a[0].localeCompare(b[0]))
+    ? [...series].filter(([, value]) => Number.isFinite(value) && value > 0).sort((a, b) => a[0].localeCompare(b[0]))
     : [];
+  let cursor = 0;
   return (date: string): number | null => {
-    let lo = 0;
-    let hi = entries.length - 1;
-    let found: number | null = null;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (entries[mid][0] <= date) {
-        found = entries[mid][1];
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return found;
+    while (cursor < entries.length && entries[cursor][0] <= date) cursor++;
+    return cursor ? entries[cursor - 1][1] : null;
   };
 }
 
@@ -411,34 +401,26 @@ export function prepareLedgerSeries(input: HistoricalValuation): (live?: LiveVal
   }
   const lastPriceDate = calendar.reduce((max, date) => (date > max ? date : max), startDate);
   const endDate = input.asOfDate ?? (lastEvent > lastPriceDate ? lastEvent : lastPriceDate);
-  calendar = [...new Set(calendar)].filter((date) => date >= startDate && date <= endDate).sort();
+  calendar = calendar.filter((date) => date >= startDate && date <= endDate).sort();
   if (calendar.length === 0 || calendar[calendar.length - 1] < endDate) calendar.push(endDate);
 
   // Events on non-calendar days (weekends, foreign-only sessions) are applied
   // on the next calendar day; anything after the last one lands on it.
-  const rollForward = (date: string): string => {
-    let lo = 0;
-    let hi = calendar.length - 1;
-    let found = calendar[calendar.length - 1];
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (calendar[mid] >= date) {
-        found = calendar[mid];
-        hi = mid - 1;
-      } else {
-        lo = mid + 1;
-      }
+  function groupByDay<T extends { date: string }>(events: readonly T[]) {
+    const days = new Map<string, T[]>();
+    let index = 0;
+    for (const event of events) {
+      while (index < calendar.length - 1 && calendar[index] < event.date) index++;
+      push(days, calendar[index], event);
     }
-    return found;
-  };
-  const tradesByDay = new Map<string, LedgerTrade[]>();
-  const cashByDay = new Map<string, LedgerCashEvent[]>();
-  for (const event of ledger.cash) if (event.role !== 'excluded') push(cashByDay, rollForward(event.date), event);
+    return days;
+  }
+  const tradesByDay = groupByDay(ledger.trades);
+  const cashByDay = groupByDay(ledger.cash.filter((event) => event.role !== 'excluded'));
 
   const tickerCurrency = new Map<string, string>();
   const tickerTrades = new Map<string, LedgerTrade[]>();
   for (const trade of ledger.trades) {
-    push(tradesByDay, rollForward(trade.date), trade);
     tickerCurrency.set(trade.ticker, trade.currency);
     push(tickerTrades, trade.ticker, trade);
   }
@@ -673,9 +655,14 @@ export function summarizeLedger(ledger: Ledger, series: LedgerSeries): LedgerSum
   const first = points[0];
   let inflow = 0;
   let outflow = 0;
+  const xirrEvents: Array<{ amount: number; when: Date }> = [];
   for (const point of points) {
     inflow += point.externalInflowUsd;
     outflow += point.externalOutflowUsd;
+    if (!point.externalInflowUsd && !point.externalOutflowUsd) continue;
+    const when = new Date(`${point.date}T00:00:00Z`);
+    if (point.externalInflowUsd > 0) xirrEvents.push({ amount: -point.externalInflowUsd, when });
+    if (point.externalOutflowUsd > 0) xirrEvents.push({ amount: point.externalOutflowUsd, when });
   }
   let income = 0;
   let costs = 0;
@@ -693,13 +680,6 @@ export function summarizeLedger(ledger: Ledger, series: LedgerSeries): LedgerSum
   const days = first && last ? daysBetween(first.date, last.date) : 0;
   const benchmark = last?.benchmarkCumulative ?? null;
 
-  const xirrEvents = points.flatMap((point) => {
-    const when = new Date(`${point.date}T00:00:00Z`);
-    const events: Array<{ amount: number; when: Date }> = [];
-    if (point.externalInflowUsd > 0) events.push({ amount: -point.externalInflowUsd, when });
-    if (point.externalOutflowUsd > 0) events.push({ amount: point.externalOutflowUsd, when });
-    return events;
-  });
   if (last && nav > 0) xirrEvents.push({ amount: nav, when: new Date(`${last.date}T00:00:00Z`) });
 
   return {
@@ -849,12 +829,17 @@ export function solveXirr(events: ReadonlyArray<{ amount: number; when: Date }>)
   const npv = (rate: number) => events.reduce((sum, e, i) => sum + e.amount / Math.pow(1 + rate, years[i]), 0);
   let lo = -0.9999;
   let hi = 1;
-  while (npv(lo) * npv(hi) > 0 && hi < 1e6) hi *= 4;
-  if (npv(lo) * npv(hi) > 0) return null;
+  let lowValue = npv(lo);
+  while (lowValue * npv(hi) > 0 && hi < 1e6) hi *= 4;
+  if (lowValue * npv(hi) > 0) return null;
   for (let i = 0; i < 300 && hi - lo > 1e-12; i++) {
     const mid = (lo + hi) / 2;
-    if (npv(lo) * npv(mid) <= 0) hi = mid;
-    else lo = mid;
+    const midValue = npv(mid);
+    if (lowValue * midValue <= 0) hi = mid;
+    else {
+      lo = mid;
+      lowValue = midValue;
+    }
   }
   const rate = (lo + hi) / 2;
   return Number.isFinite(rate) ? rate : null;

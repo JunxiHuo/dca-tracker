@@ -72,15 +72,7 @@ append-only migration `0054_portfolio_multi_currency.sql` to be applied first.
 
 ## Standard Interface
 
-`PortfolioImportAdapter` exposes:
-
-- `detect(input)`: source and format detection with confidence;
-- `parse(input)`: format-specific rows and parse errors;
-- `normalize(parsed)`: `LedgerTrade[]` and `LedgerCashEvent[]`;
-- `audit(input, options)`: row outcomes `import`, `duplicate`, `ignore`, or
-  `block`, plus reconciliation-ready normalized values;
-- optional `export(ledger)`: a source-shaped export when the source can express
-  every event type without loss.
+The adapter and row outcome types are in [`src/lib/import/types.ts`](../../src/lib/import/types.ts).
 
 `LedgerTrade` and `LedgerCashEvent` keep decimal values as strings until an
 explicit persistence/calculation boundary. `usd_amount` is signed settlement

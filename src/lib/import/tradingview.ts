@@ -124,10 +124,8 @@ function parseTradingViewRow(sourceIndex: number, fields: TradingViewFields): Pa
   return { source_index: sourceIndex, action: actionText, category: 'cash_event', default_status: 'import', item: cashEvent };
 }
 
-function parseInput(input: ImportInput): TradingViewParsedImport {
-  const table = parseDelimited(input.text, ',');
-  const headerIndex = table.rows.findIndex(isHeader);
-  const detection: ImportDetection = {
+function detectHeader(headerIndex: number): ImportDetection {
+  return {
     supported: headerIndex >= 0,
     source: 'tradingview',
     format: 'tradingview-portfolio-analyzer-six-column',
@@ -138,6 +136,12 @@ function parseInput(input: ImportInput): TradingViewParsedImport {
       ? ['TradingView 六列格式没有独立 Amount，交易现金按数量、成交价和佣金计算。']
       : [],
   };
+}
+
+function parseInput(input: ImportInput): TradingViewParsedImport {
+  const table = parseDelimited(input.text, ',');
+  const headerIndex = table.rows.findIndex(isHeader);
+  const detection = detectHeader(headerIndex);
   const rows: ParsedImportRow[] = [];
   const items: Array<LedgerTrade | LedgerCashEvent> = [];
 
@@ -198,7 +202,7 @@ export const tradingViewImportAdapter: PortfolioImportAdapter<TradingViewParsedI
   source: 'tradingview',
 
   detect(input) {
-    return parseInput(input).detection;
+    return detectHeader(parseDelimited(input.text, ',').rows.findIndex(isHeader));
   },
 
   parse: parseInput,

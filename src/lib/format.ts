@@ -42,9 +42,9 @@ export function shortDate(iso: string): string {
 }
 
 /** Returns YYYY-MM-DD in Asia/Shanghai. Use for form defaults so 早上录入不会变成"前一天"。 */
-export function todayLocalIso(): string {
+export function todayLocalIso(now = new Date()): string {
   // en-CA emits YYYY-MM-DD; timeZone fixes the offset.
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(now);
 }
 
 /** Returns a Tailwind text-color class based on sign. */

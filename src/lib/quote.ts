@@ -1,5 +1,4 @@
-import { isoDateInNewYork, isNyseHoliday } from '@/lib/nyse-calendar';
-import type { EtWindow } from '@/lib/marketClock';
+import { getUsMarketSession, type UsMarketSessionKey } from './marketClock.ts';
 import {
   apiLimitConfigFromEnv,
   rateLimited,
@@ -72,21 +71,11 @@ export interface SymbolSearchResult {
 }
 
 export const WORKER_BASE = import.meta.env.VITE_QUOTE_WORKER_URL?.replace(/\/$/, '') ?? '';
-const API_LIMIT_CONFIG = apiLimitConfigFromEnv(import.meta.env);
+export const API_LIMIT_CONFIG = apiLimitConfigFromEnv(import.meta.env);
 const QUOTE_REQUEST_TIMEOUT_MS = 12_000;
 const quoteInflight = new Map<string, Promise<Quote[]>>();
 
-export type UsMarketSessionKey = 'pre_market' | 'regular' | 'after_hours' | 'overnight' | 'closed';
-
-export interface UsMarketSession {
-  key: UsMarketSessionKey;
-  label: string;
-  detail: string;
-  isTrading: boolean;
-  isRegular: boolean;
-  /** ET wall-clock window of an open session, for rendering in the viewer's zone. */
-  window: EtWindow | null;
-}
+export { getUsMarketSession, type UsMarketSession, type UsMarketSessionKey } from './marketClock.ts';
 
 export async function fetchQuotes(symbols: string[]): Promise<Quote[]> {
   if (!WORKER_BASE) {
@@ -152,19 +141,21 @@ export async function searchSymbols(query: string): Promise<SymbolSearchResult[]
   return data.results ?? [];
 }
 
+interface HistoryOptions {
+  persist?: 'sync';
+  startDate?: string | null;
+  endDate?: string | null;
+  startDates?: Record<string, string | null | undefined>;
+  endDates?: Record<string, string | null | undefined>;
+  calendarSymbol?: string | null;
+  cursor?: string | number | null;
+  limit?: number;
+}
+
 export async function fetchHistory(
   symbols: string[],
   range = '10y',
-  options?: {
-    persist?: 'sync';
-    startDate?: string | null;
-    endDate?: string | null;
-    startDates?: Record<string, string | null | undefined>;
-    endDates?: Record<string, string | null | undefined>;
-    calendarSymbol?: string | null;
-    cursor?: string | number | null;
-    limit?: number;
-  },
+  options?: HistoryOptions,
 ): Promise<HistorySeries[]> {
   const data = await fetchHistoryPage(symbols, range, options);
   return data.series;
@@ -173,16 +164,7 @@ export async function fetchHistory(
 export async function fetchHistoryPage(
   symbols: string[],
   range = '10y',
-  options?: {
-    persist?: 'sync';
-    startDate?: string | null;
-    endDate?: string | null;
-    startDates?: Record<string, string | null | undefined>;
-    endDates?: Record<string, string | null | undefined>;
-    calendarSymbol?: string | null;
-    cursor?: string | number | null;
-    limit?: number;
-  },
+  options?: HistoryOptions,
 ): Promise<HistoryResponse> {
   if (!WORKER_BASE) return { series: [], hasMore: false, nextCursor: null };
   const normalized = normalizeSymbols(symbols);
@@ -222,71 +204,6 @@ function serializeDateMap(input?: Record<string, string | null | undefined>): st
       return normalized && date ? [`${normalized}:${date}`] : [];
     })
     .join(',');
-}
-
-function getEtClockParts(now: Date) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    hour12: false,
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).formatToParts(now);
-  const weekday = parts.find((p) => p.type === 'weekday')?.value ?? '';
-  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
-  const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
-  const hour = rawHour === 24 ? 0 : rawHour;
-  return { weekday, minutes: hour * 60 + m };
-}
-
-/** US stock-session heuristic in New York time. It includes common extended-hours windows. */
-export function getUsMarketSession(now = new Date()): UsMarketSession {
-  const { weekday, minutes } = getEtClockParts(now);
-  const etDate = isoDateInNewYork(now);
-  const isWeekend = weekday === 'Sat' || weekday === 'Sun';
-  const isHoliday = isNyseHoliday(etDate);
-  const isWeekday = !isWeekend;
-  const isSundayNight = weekday === 'Sun' && minutes >= 20 * 60;
-  const isOvernightMorning = isWeekday && !isHoliday && minutes < 4 * 60;
-  const isWeeknight = isWeekday && !isHoliday && weekday !== 'Fri' && minutes >= 20 * 60;
-
-  if (isWeekend && !isSundayNight) {
-    return { key: 'closed', label: '休市', detail: '周末休市', isTrading: false, isRegular: false, window: null };
-  }
-  if (isHoliday) {
-    return { key: 'closed', label: '休市', detail: 'NYSE 节假日休市', isTrading: false, isRegular: false, window: null };
-  }
-  if (isSundayNight || isOvernightMorning || isWeeknight) {
-    // Before 04:00 the overnight session opened on the previous ET date.
-    const startDate = minutes < 4 * 60 ? previousIsoDate(etDate) : etDate;
-    return {
-      key: 'overnight', label: '夜盘', detail: '20:00-04:00 ET', isTrading: true, isRegular: false,
-      window: { startDate, start: 20 * 60, end: 4 * 60 },
-    };
-  }
-  if (minutes >= 4 * 60 && minutes < 9 * 60 + 30) {
-    return {
-      key: 'pre_market', label: '早盘', detail: '04:00-09:30 ET', isTrading: true, isRegular: false,
-      window: { startDate: etDate, start: 4 * 60, end: 9 * 60 + 30 },
-    };
-  }
-  if (minutes >= 9 * 60 + 30 && minutes < 16 * 60) {
-    return {
-      key: 'regular', label: '盘中', detail: '09:30-16:00 ET', isTrading: true, isRegular: true,
-      window: { startDate: etDate, start: 9 * 60 + 30, end: 16 * 60 },
-    };
-  }
-  if (minutes >= 16 * 60 && minutes < 20 * 60) {
-    return {
-      key: 'after_hours', label: '盘后', detail: '16:00-20:00 ET', isTrading: true, isRegular: false,
-      window: { startDate: etDate, start: 16 * 60, end: 20 * 60 },
-    };
-  }
-  return { key: 'closed', label: '休市', detail: '非交易时段', isTrading: false, isRegular: false, window: null };
-}
-
-function previousIsoDate(iso: string): string {
-  return new Date(Date.parse(`${iso}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 }
 
 /** Heuristic: is the US market currently open (regular hours)? Uses ET (NYC) wall-clock. */

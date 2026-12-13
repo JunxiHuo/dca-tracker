@@ -65,22 +65,21 @@ interface FundamentalPath {
   normalizationMonths: number;
 }
 
-interface RestartSampler {
-  cumulativeWeights: Float64Array;
-  totalWeight: number;
-}
-
 const HISTORICAL_RETURNS = QQQM_GOAL_MODEL.monthlyRealLogReturns;
 const HISTORICAL_MEAN = mean(HISTORICAL_RETURNS);
 const FEE_LOG_MONTHLY = Math.log1p(-QQQM_GOAL_MODEL.fee) / MONTHS_PER_YEAR;
 const FEE_LOG_ANNUAL = Math.log1p(-QQQM_GOAL_MODEL.fee);
 const SEGMENT_ENDS = new Uint8Array(HISTORICAL_RETURNS.length);
-const SEGMENT_STARTS = new Uint8Array(HISTORICAL_RETURNS.length);
-for (const end of QQQM_GOAL_MODEL.segmentEnds) {
-  SEGMENT_ENDS[end] = 1;
-  if (end + 1 < HISTORICAL_RETURNS.length) SEGMENT_STARTS[end + 1] = 1;
-}
-SEGMENT_STARTS[0] = 1;
+for (const end of QQQM_GOAL_MODEL.segmentEnds) SEGMENT_ENDS[end] = 1;
+
+// All weights are integers. Repeating each segment start by its block length
+// preserves the original cumulative intervals with a single indexed draw.
+const BLOCKS = BLOCK_LENGTHS.map((length) => ({
+  length,
+  starts: HISTORICAL_RETURNS.flatMap((_, i) =>
+    i === 0 || SEGMENT_ENDS[i - 1] ? Array<number>(length).fill(i) : [i]),
+}));
+type Block = (typeof BLOCKS)[number];
 
 const SCENARIOS = [
   { weight: 0.1, growthFirst: 0.01, growthLater: 0.015, terminalPe: 20, inflation: 0.04, normalizationYears: 10 },
@@ -124,19 +123,18 @@ export function simulateQqqmGoal(input: QqqmGoalSimulationInput): QqqmGoalSimula
   const annualTaxDrag = input.annualTaxDrag ?? 0;
   const stress = input.stress ?? 'baseline';
   const rng = createRng(seed);
-  const restartSamplers = new Map<number, RestartSampler>();
-
-  for (const blockLength of BLOCK_LENGTHS) {
-    restartSamplers.set(blockLength, buildRestartSampler(blockLength));
+  if (input.initialValueUsd >= input.targetUsd) {
+    return {
+      asOf: QQQM_GOAL_MODEL.asOf, stress, pathCount,
+      quantiles: { p10: 0, p25: 0, p50: 0, p75: 0, p90: 0 },
+      successByYear: GOAL_HORIZONS_YEARS.map((years) => ({ years, probability: 1 })),
+    };
   }
 
-  const blockForPath = (path: number) => BLOCK_LENGTHS[
-    Math.min(BLOCK_LENGTHS.length - 1, Math.floor(path / (pathCount / BLOCK_LENGTHS.length)))
-  ];
+  const blockForPath = (path: number) => BLOCKS[Math.floor(path / (pathCount / BLOCKS.length))];
   const historicalDrifts = new Float64Array(pathCount);
   for (let path = 0; path < pathCount; path += 1) {
-    const blockLength = blockForPath(path);
-    historicalDrifts[path] = sampleHistoricalDrift(blockLength, rng, restartSamplers.get(blockLength)!);
+    historicalDrifts[path] = sampleHistoricalDrift(blockForPath(path), rng);
   }
   centerHistoricalDrifts(historicalDrifts);
 
@@ -146,14 +144,14 @@ export function simulateQqqmGoal(input: QqqmGoalSimulationInput): QqqmGoalSimula
   const horizonMonths = GOAL_HORIZONS_YEARS.at(-1)! * MONTHS_PER_YEAR;
 
   for (let path = 0; path < pathCount; path += 1) {
-    if (input.initialValueUsd >= input.targetUsd) {
-      firstPassage[path] = 0;
-      continue;
-    }
-
-    const blockLength = blockForPath(path);
-    const sampler = restartSamplers.get(blockLength)!;
+    const block = blockForPath(path);
     const fundamental = sampleFundamentalPath(rng);
+    const valuation = Math.log(fundamental.peTerminal / fundamental.peStart) / fundamental.normalizationMonths;
+    const dividend = Math.log1p(fundamental.dividendYield) / MONTHS_PER_YEAR;
+    const drift = (growth: number) => Math.log1p(growth) / MONTHS_PER_YEAR + dividend + FEE_LOG_MONTHLY;
+    const early = drift(fundamental.growthFirst);
+    const later = drift(fundamental.growthLater);
+    const historical = HISTORY_WEIGHT * historicalDrifts[path] / MONTHS_PER_YEAR;
     let historicalIndex = randomIndex(rng, HISTORICAL_RETURNS.length);
     let wealth = input.initialValueUsd;
     let contributionFactor = 1;
@@ -163,18 +161,11 @@ export function simulateQqqmGoal(input: QqqmGoalSimulationInput): QqqmGoalSimula
         contributionFactor *= 1 + contributionGrowth;
       }
 
-      const baseReturn = ensembleMonthlyReturn(
-        month,
-        HISTORICAL_RETURNS[historicalIndex],
-        historicalDrifts[path],
-        fundamental,
-      );
-      const monthlyReturn = applyStress(
-        stress,
-        month,
-        baseReturn,
-        fundamental,
-      );
+      const earnings = month < FUNDAMENTAL_FIRST_YEARS * MONTHS_PER_YEAR ? early : later;
+      const valuationChange = month < fundamental.normalizationMonths ? valuation : 0;
+      const baseReturn = HISTORICAL_RETURNS[historicalIndex] - HISTORICAL_MEAN
+        + FUNDAMENTAL_WEIGHT * (earnings + valuationChange) + historical;
+      const monthlyReturn = applyStress(stress, month, baseReturn, fundamental, valuationChange);
       const contribution = input.monthlyContributionUsd * contributionFactor;
       wealth = wealth * Math.exp(monthlyReturn + taxLog) + contribution;
 
@@ -183,26 +174,27 @@ export function simulateQqqmGoal(input: QqqmGoalSimulationInput): QqqmGoalSimula
         break;
       }
 
-      historicalIndex = advanceHistoricalIndex(historicalIndex, blockLength, rng, sampler);
+      historicalIndex = advanceHistoricalIndex(historicalIndex, block, rng);
     }
   }
 
-  const sortedFirstPassage = Array.from(firstPassage).sort((a, b) => a - b);
+  firstPassage.sort();
   const quantiles = {} as Record<QuantileKey, number>;
   for (const [key, probability] of QUANTILES) {
     const index = Math.max(0, Math.ceil(probability * pathCount) - 1);
-    quantiles[key] = sortedFirstPassage[index];
+    quantiles[key] = firstPassage[index];
   }
 
+  let successes = 0;
   return {
     asOf: QQQM_GOAL_MODEL.asOf,
     stress,
     pathCount,
     quantiles,
-    successByYear: GOAL_HORIZONS_YEARS.map((years) => ({
-      years,
-      probability: sortedFirstPassage.filter((value) => value <= years).length / pathCount,
-    })),
+    successByYear: GOAL_HORIZONS_YEARS.map((years) => {
+      while (successes < pathCount && firstPassage[successes] <= years) successes++;
+      return { years, probability: successes / pathCount };
+    }),
   };
 }
 
@@ -277,32 +269,12 @@ function weightedScenario(rng: () => number) {
   return SCENARIOS.at(-1)!;
 }
 
-function ensembleMonthlyReturn(
-  month: number,
-  historicalReturn: number,
-  historicalDrift: number,
-  fundamental: FundamentalPath,
-): number {
-  const earnings = month < FUNDAMENTAL_FIRST_YEARS * MONTHS_PER_YEAR
-    ? Math.log1p(fundamental.growthFirst)
-    : Math.log1p(fundamental.growthLater);
-  const valuation = month < fundamental.normalizationMonths
-    ? Math.log(fundamental.peTerminal / fundamental.peStart) / fundamental.normalizationMonths
-    : 0;
-  const fundamentalDrift = earnings / MONTHS_PER_YEAR
-    + Math.log1p(fundamental.dividendYield) / MONTHS_PER_YEAR
-    + FEE_LOG_MONTHLY
-    + valuation;
-  return historicalReturn - HISTORICAL_MEAN
-    + FUNDAMENTAL_WEIGHT * fundamentalDrift
-    + HISTORY_WEIGHT * historicalDrift / MONTHS_PER_YEAR;
-}
-
 function applyStress(
   stress: GoalStressScenario,
   month: number,
   baseReturn: number,
   fundamental: FundamentalPath,
+  oldValuation: number,
 ): number {
   switch (stress) {
     case 'lost-decade':
@@ -312,9 +284,6 @@ function applyStress(
     case 'financial-crisis-early':
       return month < FINANCIAL_CRISIS_EARLY.length ? FINANCIAL_CRISIS_EARLY[month] : baseReturn;
     case 'valuation-pe20': {
-      const oldValuation = month < fundamental.normalizationMonths
-        ? Math.log(fundamental.peTerminal / fundamental.peStart) / fundamental.normalizationMonths
-        : 0;
       const newValuation = month < STRESS_VALUATION_YEARS * MONTHS_PER_YEAR
         ? Math.log(20 / fundamental.peStart) / (STRESS_VALUATION_YEARS * MONTHS_PER_YEAR)
         : 0;
@@ -330,64 +299,30 @@ function applyStress(
           ? fundamental.growthFirst
           : fundamental.growthLater)
       ) / MONTHS_PER_YEAR;
-    case 'baseline':
-      return baseReturn;
     default:
       return baseReturn;
   }
 }
 
-function buildRestartSampler(blockLength: number): RestartSampler {
-  const cumulativeWeights = new Float64Array(HISTORICAL_RETURNS.length);
-  let totalWeight = 0;
-  for (let index = 0; index < HISTORICAL_RETURNS.length; index += 1) {
-    totalWeight += SEGMENT_STARTS[index] ? blockLength : 1;
-    cumulativeWeights[index] = totalWeight;
-  }
-  return { cumulativeWeights, totalWeight };
-}
-
-function sampleHistoricalDrift(
-  blockLength: number,
-  rng: () => number,
-  sampler: RestartSampler,
-): number {
+function sampleHistoricalDrift(block: Block, rng: () => number): number {
   let index = randomIndex(rng, HISTORICAL_RETURNS.length);
   let total = 0;
   for (let month = 0; month < HISTORICAL_RETURNS.length; month += 1) {
     total += HISTORICAL_RETURNS[index];
     if (month === HISTORICAL_RETURNS.length - 1) break;
-    index = advanceHistoricalIndex(index, blockLength, rng, sampler);
+    index = advanceHistoricalIndex(index, block, rng);
   }
   return total / HISTORICAL_RETURNS.length * MONTHS_PER_YEAR + FEE_LOG_ANNUAL;
 }
 
-function advanceHistoricalIndex(
-  index: number,
-  blockLength: number,
-  rng: () => number,
-  sampler: RestartSampler,
-): number {
-  const restart = SEGMENT_ENDS[index] === 1 || rng() < 1 / blockLength;
-  return restart
-    ? weightedRandomIndex(rng, sampler)
+function advanceHistoricalIndex(index: number, block: Block, rng: () => number): number {
+  return SEGMENT_ENDS[index] || rng() < 1 / block.length
+    ? block.starts[randomIndex(rng, block.starts.length)]
     : index + 1;
 }
 
-function weightedRandomIndex(rng: () => number, sampler: RestartSampler): number {
-  const target = rng() * sampler.totalWeight;
-  let low = 0;
-  let high = sampler.cumulativeWeights.length - 1;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (sampler.cumulativeWeights[middle] > target) high = middle;
-    else low = middle + 1;
-  }
-  return low;
-}
-
 function centerHistoricalDrifts(drifts: Float64Array) {
-  const adjustment = BASELINE_HISTORICAL_DRIFT - Array.from(drifts).reduce((sum, value) => sum + value, 0) / drifts.length;
+  const adjustment = BASELINE_HISTORICAL_DRIFT - drifts.reduce((sum, value) => sum + value, 0) / drifts.length;
   for (let index = 0; index < drifts.length; index += 1) drifts[index] += adjustment;
 }
 

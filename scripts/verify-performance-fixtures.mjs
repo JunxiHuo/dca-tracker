@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { aggregatePositions } from '../src/lib/calc/position.ts';
-import { buildEquityHistory } from '../src/lib/calc/history.ts';
+import { availableRanges, buildEquityHistory, sliceByRange } from '../src/lib/calc/history.ts';
 import {
   transactionCashAmount,
   transactionCashEffect,
@@ -9,6 +9,18 @@ import {
 import { summarizeCashflows } from '../src/lib/calc/cashflows.ts';
 import { calculateBrokerCashBalance } from '../src/lib/calc/cashBalance.ts';
 import { buildXirrEvents } from '../src/lib/calc/xirr.ts';
+
+// Range eligibility requires five observations inside the cutoff, including the boundary.
+{
+  const history = ['2025-12-31', '2026-01-01', '2026-01-02', '2026-01-05', '2026-01-06', '2026-01-31']
+    .map((date) => ({ date }));
+  assert.deepEqual(availableRanges([]), ['ALL']);
+  assert.deepEqual(availableRanges(history.slice(-4)), []);
+  assert.deepEqual(availableRanges(history), ['1M', '3M', '6M', 'YTD', '1Y', 'ALL']);
+  assert.deepEqual(sliceByRange(history, '1M'), history.slice(1));
+  const next = [...history.slice(0, -1), { date: '2026-02-01' }];
+  assert.deepEqual(availableRanges(next), ['3M', '6M', 'YTD', '1Y', 'ALL']);
+}
 
 function dailyLinkedTwr(rows) {
   let cumulative = 1;

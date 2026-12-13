@@ -1,26 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Clock } from '@/components/icons';
-import { getUsMarketSession, type Quote, type UsMarketSessionKey } from '@/lib/quote';
+import type { Quote } from '@/lib/quote';
 import { getQuoteStatusSummary } from '@/lib/quoteStatus';
 import { StatusBadge, type StatusTone } from '@/components/StatusBadge';
 import { cn } from '@/lib/utils';
 import { LOCAL_MODE } from '@/lib/localMode';
-import { formatEtWindowInZone, getNewYorkClock, localZoneLabel } from '@/lib/marketClock';
+import { formatEtWindowInZone, getNewYorkClock, getUsMarketSession, localZoneLabel, type UsMarketSessionKey } from '@/lib/marketClock';
 
 interface Props {
   className?: string;
   compact?: boolean;
 }
 
-function formatEtClock(now: Date) {
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(now);
-}
+const etClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false,
+});
 
 // TradingView-aligned session colors: closed=gray, pre/after=amber-orange,
 // regular=green, overnight=deep blue.
@@ -48,22 +43,23 @@ export function MarketStatusBar({ className, compact = false }: Props) {
     return () => clearInterval(t);
   }, []);
   useEffect(() => {
+    if (LOCAL_MODE || compact) return;
     let active = true;
-    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
-      queueMicrotask(() => {
-        if (!active) return;
-        setQuotes(readQuoteCache(queryClient));
-      });
+    const refresh = () => { if (active) setQuotes(readQuoteCache(queryClient)); };
+    const unsubscribe = queryClient.getQueryCache().subscribe(({ query, type }) => {
+      if (query.queryKey[0] !== 'quotes') return;
+      if (type === 'updated' || type === 'removed' || type === 'added') queueMicrotask(refresh);
     });
+    refresh();
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [queryClient]);
+  }, [queryClient, compact]);
 
-  const session = getUsMarketSession(now);
-  const nyClock = getNewYorkClock(now);
-  const localWindow = session.window ? formatEtWindowInZone(session.window) : null;
+  const session = useMemo(() => getUsMarketSession(now), [now]);
+  const nyClock = useMemo(() => getNewYorkClock(now), [now]);
+  const localWindow = useMemo(() => session.window ? formatEtWindowInZone(session.window) : null, [session]);
   const sessionText = localWindow ? `${session.detail}（${localZoneLabel()} ${localWindow}）` : session.detail;
   const clockTitle = nyClock.nextChange
     ? `纽约${nyClock.label} ${nyClock.utcOffset}，${nyClock.nextChange.date.slice(5).replace('-', '/')} 起切换为${nyClock.nextChange.label}`
@@ -80,7 +76,7 @@ export function MarketStatusBar({ className, compact = false }: Props) {
       {!compact && (
         <span className="inline-flex items-center gap-1" title={clockTitle}>
           <Clock className="h-3 w-3" />
-          NYC {formatEtClock(now)} ET · {nyClock.label}
+          NYC {etClock.format(now)} ET · {nyClock.label}
           {nyClock.nextChange && `（${nyClock.nextChange.date.slice(5).replace('-', '/')} 起${nyClock.nextChange.label}）`}
         </span>
       )}

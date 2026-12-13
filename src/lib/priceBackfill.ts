@@ -1,10 +1,7 @@
+import { addIsoDays } from './nyse-calendar.ts';
+
 export type PriceMap = Map<string, Map<string, number>>;
 export type PriceBounds = ReadonlyMap<string, { startDate: string; endDate: string }>;
-
-function addDays(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d) + n * 86_400_000).toISOString().slice(0, 10);
-}
 
 export function symbolsNeedingBackfill(
   map: PriceMap,
@@ -16,7 +13,7 @@ export function symbolsNeedingBackfill(
   return symbols.filter((symbol) => {
     const startDate = bounds?.get(symbol)?.startDate ?? earliestDate;
     const endDate = bounds?.get(symbol)?.endDate ?? todayIso;
-    const needsMultiPointSeries = addDays(startDate, 7) < endDate;
+    const latestStart = addIsoDays(startDate, 7);
     const prices = map.get(symbol);
     if (!prices || prices.size === 0) return true;
     // Worker backfill can append an older date to the stored map. Find both
@@ -30,9 +27,9 @@ export function symbolsNeedingBackfill(
     if (first === undefined || last === undefined) return true;
     // A window of any length needs a stored price at or near its start; a series that
     // ends before the window would be carried forward at a stale close.
-    return first > addDays(startDate, 7)
-      || last < addDays(startDate, -4)
-      || (needsMultiPointSeries && (prices.size < 2 || last < addDays(endDate, -10)));
+    return first > latestStart
+      || last < addIsoDays(startDate, -4)
+      || (latestStart < endDate && (prices.size < 2 || last < addIsoDays(endDate, -10)));
   });
 }
 

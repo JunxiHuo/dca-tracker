@@ -16,6 +16,7 @@
     "test:csv-import": "node --experimental-strip-types scripts/verify-schwab-transactions.ts",
     "test:email-reminder": "node --experimental-strip-types scripts/verify-email-reminder-dates.mjs",
     "test:nyse-calendar-sync": "node scripts/verify-nyse-calendar-sync.mjs",
+    "test:repo-policy": "node --test scripts/verify-repository-policy.test.mjs && node scripts/verify-repository-policy.mjs",
     "test:migration-numbering": "node scripts/verify-migration-numbering.mjs",
     "test:migration-overloads": "node scripts/verify-function-overloads.mjs",
     "test:quote-status": "node scripts/verify-quote-status.mjs",
@@ -23,7 +24,7 @@
     "test:release-budget": "node scripts/verify-release-budget.mjs",
     "test:etf-holdings": "node --experimental-strip-types scripts/verify-etf-holdings.ts",
     "test:competitive-fixture": "node scripts/verify-competitive-fixture.mjs",
-    "test:portfolio-import": "node --experimental-strip-types scripts/verify-portfolio-import-adapters.ts",
+    "test:portfolio-import": "node --experimental-strip-types scripts/verify-portfolio-import-adapters.ts && npm run test:properties:import",
     "test:ibkr-ytd": "node --experimental-strip-types scripts/verify-ibkr-ytd-import.ts",
     "test:portfolio-multi-currency": "node scripts/verify-portfolio-multi-currency.mjs",
     "test:portfolio-ledger-migration": "node scripts/verify-portfolio-ledger-migration.mjs",
@@ -35,7 +36,9 @@
     "content:day": "node scripts/generate-x-content-day.mjs",
     "content:analyze": "node scripts/analyze-x-analytics-csv.mjs",
     "test:stress": "node scripts/generate-30y-fixtures.mjs && node scripts/verify-30y-stress.mjs",
-    "test:properties": "node --experimental-strip-types scripts/properties/ledger.properties.ts && node --experimental-strip-types scripts/properties/import.properties.ts"
+    "test:properties": "npm run test:properties:ledger && npm run test:properties:import",
+    "test:properties:ledger": "node --experimental-strip-types scripts/properties/ledger.properties.ts",
+    "test:properties:import": "node --experimental-strip-types scripts/properties/import.properties.ts"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.2",

@@ -10,7 +10,7 @@ import datasetJson from '@/data/local-dataset.json';
 import { LOCAL_USER } from '@/lib/localMode';
 import { buildEquityHistory } from '@/lib/calc/history';
 import { aggregatePositions, unrealizedPL } from '@/lib/calc/position';
-import type { PriceMap } from '@/hooks/useDailyPrices';
+import type { PriceMap } from '@/lib/priceBackfill';
 import type {
   CashflowRow,
   PerformanceCacheStatus,
@@ -101,53 +101,17 @@ function buildLocalData() {
   const localPriceSeries = buildLocalPriceSeries();
 
   /** ticker → date → adjusted close (matches `useDailyPrices` PriceMap shape). */
-  const localPriceMap: PriceMap = (() => {
-    const map: PriceMap = new Map();
-    for (const [ticker, points] of Object.entries(localPriceSeries)) {
-      map.set(ticker, new Map(points));
-    }
-    return map;
-  })();
+  const localPriceMap: PriceMap = new Map(
+    Object.entries(localPriceSeries).map(([ticker, points]) => [ticker, new Map(points)]),
+  );
 
-  function priceSeries(ticker: string): Array<[string, number]> {
-    return localPriceSeries[ticker] ?? [];
-  }
-
-  function firstTradingDayOnOrAfter(monthStart: string): [string, number] | null {
-    const month = monthStart.slice(0, 7);
-    for (const [date, close] of priceSeries(LOCAL_TICKER)) {
-      if (date >= monthStart && date.startsWith(month)) return [date, close];
-    }
-    return null;
-  }
-
-  /** First trading day of each month across the dataset's covered range. */
-  function monthlyTradeDays(): Array<[string, number]> {
-    const series = priceSeries(LOCAL_TICKER);
-    if (series.length === 0) return [];
-    const start = series[0][0];
-    const end = series[series.length - 1][0];
-    const out: Array<[string, number]> = [];
-    let [y, m] = [Number(start.slice(0, 4)), Number(start.slice(5, 7))];
-    for (;;) {
-      const monthStart = `${y}-${String(m).padStart(2, '0')}-01`;
-      if (monthStart > end) break;
-      const hit = firstTradingDayOnOrAfter(monthStart);
-      if (hit) out.push(hit);
-      m += 1;
-      if (m > 12) {
-        m = 1;
-        y += 1;
-      }
-    }
-    return out;
-  }
-
-  const trades = monthlyTradeDays();
+  // The bundled prices are chronological. Keep the first trading day of each month.
+  const trades = (localPriceSeries[LOCAL_TICKER] ?? []).filter(([date], i, series) =>
+    i === 0 || date.slice(0, 7) !== series[i - 1][0].slice(0, 7));
 
   const localTransactions: TransactionRow[] = trades.flatMap(([date], monthIndex) =>
     DEMO_ALLOCATIONS.map((allocation, assetIndex) => {
-      const close = priceSeries(allocation.ticker).find(([d]) => d === date)?.[1] ?? 1;
+      const close = localPriceMap.get(allocation.ticker)?.get(date) ?? 1;
       return {
         id: `local-txn-${monthIndex}-${allocation.ticker}`,
         user_id: LOCAL_USER.id,

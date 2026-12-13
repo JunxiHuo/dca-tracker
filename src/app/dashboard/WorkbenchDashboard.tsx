@@ -40,8 +40,8 @@ const RANGE_LABELS: Record<OverviewRange, string> = {
 };
 
 /** Trailing window of a daily series. Pure — the caller owns the state. */
-function sliceByRange(points: ReadonlyArray<HistoryPoint>, range: OverviewRange): HistoryPoint[] {
-  if (points.length === 0 || range === 'ALL') return [...points];
+function sliceByRange(points: HistoryPoint[], range: OverviewRange): HistoryPoint[] {
+  if (points.length === 0 || range === 'ALL') return points;
   const last = points[points.length - 1];
   const end = new Date(`${last.date}T00:00:00Z`);
   const start = new Date(end);
@@ -52,7 +52,7 @@ function sliceByRange(points: ReadonlyArray<HistoryPoint>, range: OverviewRange)
   else start.setUTCFullYear(start.getUTCFullYear() - 1);
   const from = start.toISOString().slice(0, 10);
   const sliced = points.filter((point) => point.date >= from);
-  return sliced.length > 1 ? sliced : [...points];
+  return sliced.length > 1 ? sliced : points;
 }
 
 export function WorkbenchDashboard({ model }: { model: DashboardModel }) {
@@ -75,8 +75,7 @@ export function WorkbenchDashboard({ model }: { model: DashboardModel }) {
     quotesNone,
     quotesPartial,
     cacheDirty,
-    history,
-    accountValueHistory,
+    history: source,
     aggregates,
     dayChangePct,
     totalReturnPct,
@@ -94,10 +93,7 @@ export function WorkbenchDashboard({ model }: { model: DashboardModel }) {
 
   const [range, setRange] = useState<OverviewRange>('1Y');
 
-  const rangedSource = useMemo(() => {
-    const source = accountValueHistory.length > 1 ? accountValueHistory : history;
-    return sliceByRange(source, range);
-  }, [accountValueHistory, history, range]);
+  const rangedSource = useMemo(() => sliceByRange(source, range), [source, range]);
 
   // The hero change follows the selected range and is split into its two
   // causes, so a deposit is never read as a return: NAV change = net external
@@ -114,16 +110,14 @@ export function WorkbenchDashboard({ model }: { model: DashboardModel }) {
   }, [ledgerSeries, rangedSource]);
 
   const chartRows = useMemo(() => {
-    const source = rangedSource;
-    const step = Math.max(1, Math.ceil(source.length / 120));
-    const rows = source
-      .filter((point) => Number.isFinite(point.navUser))
-      .filter((_, index) => index % step === 0)
-      .map((point) => ({ date: point.date, value: point.navUser }));
-    const last = source[source.length - 1];
-    if (last && rows[rows.length - 1]?.date !== last.date) {
-      rows.push({ date: last.date, value: last.navUser });
+    const step = Math.max(1, Math.ceil(rangedSource.length / 120));
+    const rows = [];
+    let index = 0;
+    for (const point of rangedSource) {
+      if (Number.isFinite(point.navUser) && index++ % step === 0) rows.push({ date: point.date, value: point.navUser });
     }
+    const last = rangedSource.at(-1);
+    if (last && rows.at(-1)?.date !== last.date) rows.push({ date: last.date, value: last.navUser });
     return rows;
   }, [rangedSource]);
 
@@ -196,8 +190,8 @@ export function WorkbenchDashboard({ model }: { model: DashboardModel }) {
   }
 
   const targetProgress = target > 0 ? Math.min(100, Math.max(0, (aggregates.nav / target) * 100)) : 0;
-  const dateRange = history.length > 0
-    ? `${history[0].date} 至 ${history[history.length - 1].date}`
+  const dateRange = source.length > 0
+    ? `${source[0].date} 至 ${source[source.length - 1].date}`
     : '尚未生成历史曲线';
 
   return (

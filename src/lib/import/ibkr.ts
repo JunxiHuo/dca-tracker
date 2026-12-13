@@ -604,7 +604,11 @@ function parseIbkrRow(sourceIndex: number, fields: IbkrFields, context: IbkrRowC
   return { source_index: sourceIndex, action: actionText, category: 'cash_event', default_status: 'import', item: cashEvent };
 }
 
+const DATE_HEADERS = new Set(COLUMN_ALIASES.date);
+
 function isHeaderCandidate(row: string[]): boolean {
+  // A header needs at least a date, an action and an amount. Most rows are data.
+  if (row.length < 3 || !row.some((cell) => DATE_HEADERS.has(normalizeHeader(cell)))) return false;
   const columns = findColumns(row);
   const hasIbkrMarker = columns.currency !== undefined
     || columns.gross_amount !== undefined
@@ -683,21 +687,27 @@ function chooseTable(text: string): { table: ReturnType<typeof parseDelimited>; 
   const candidates = IBKR_DELIMITERS.map((delimiter) => {
     const table = parseDelimited(text, delimiter);
     const headerIndex = table.rows.findIndex(isHeaderCandidate);
-    return { table, headerIndex, columns: headerIndex >= 0 ? findColumns(table.rows[headerIndex]) : {} };
+    const score = headerIndex < 0 ? 0 : 100000 - headerIndex * 100 + table.rows[headerIndex].length;
+    return { table, headerIndex, score };
   });
-  return candidates.sort((left, right) => {
-    const leftScore = left.headerIndex >= 0 ? 100000 - left.headerIndex * 100 + (left.table.rows[left.headerIndex]?.length ?? 0) : 0;
-    const rightScore = right.headerIndex >= 0 ? 100000 - right.headerIndex * 100 + (right.table.rows[right.headerIndex]?.length ?? 0) : 0;
-    return rightScore - leftScore;
-  })[0];
+  const { table, headerIndex } = candidates.sort((a, b) => b.score - a.score)[0];
+  return { table, headerIndex, columns: headerIndex < 0 ? {} : findColumns(table.rows[headerIndex]) };
+}
+
+/** Routing needs only the header. Full detection also reads statement cash. */
+export function hasIbkrHeader(input: ImportInput): boolean {
+  return chooseTable(input.text).headerIndex >= 0;
 }
 
 function parseInput(input: ImportInput, existingKeys?: ReadonlySet<string>): IbkrParsedImport {
-  const selected = chooseTable(input.text);
-  const { table, headerIndex, columns } = selected;
-  const headerIndices = table.rows
-    .map((row, index) => (isHeaderCandidate(row) ? index : -1))
-    .filter((index) => index >= 0);
+  const { table, headerIndex, columns } = chooseTable(input.text);
+  const headerIndices: number[] = [];
+  if (headerIndex >= 0) {
+    headerIndices.push(headerIndex);
+    for (let i = headerIndex + 1; i < table.rows.length; i++) {
+      if (isHeaderCandidate(table.rows[i])) headerIndices.push(i);
+    }
+  }
   const segmented = headerIndex >= 0 && headerIndices.some((index) => !!headerMarker(table.rows[index]));
   const defaultCurrency = baseCurrencyFrom(table.rows);
   const amountIsBaseCurrency = headerIndex >= 0 && isBaseCurrencySettlementTable(table.rows[headerIndex], columns);
@@ -895,42 +905,42 @@ function dropInternalTransfers(
     && (item.event_type === 'broker_deposit' || item.event_type === 'broker_withdrawal')
     && accountBySource.has(item.source_index)
     && isInternalTransferLeg(item));
+  if (transfers.length < 2) return items;
+  // The parser has already fixed USD to ten decimal places. Group by date and
+  // exact magnitude without converting to floats. Preserve source order on ties.
+  const deposits = new Map<string, LedgerCashEvent[]>();
+  for (const event of transfers) {
+    if (event.event_type !== 'broker_deposit') continue;
+    const key = `${event.effective_date}|${event.usd_amount}`;
+    const group = deposits.get(key);
+    if (group) group.push(event);
+    else deposits.set(key, [event]);
+  }
   const paired = new Set<LedgerCashEvent>();
-  const matched = new Set<LedgerCashEvent>();
   const keyOf = existingKeys.size > 0 ? ordinalKeys(items) : new Map<LedgerTrade | LedgerCashEvent, string>();
   const rowBySource = new Map(rows.map((row) => [row.source_index, row]));
   for (const outgoing of transfers) {
-    if (outgoing.event_type !== 'broker_withdrawal' || matched.has(outgoing)) continue;
+    if (outgoing.event_type !== 'broker_withdrawal') continue;
     const from = accountBySource.get(outgoing.source_index)!;
-    const incoming = transfers.find((candidate) => candidate.event_type === 'broker_deposit'
-      && !matched.has(candidate)
-      && candidate.effective_date === outgoing.effective_date
-      && accountBySource.get(candidate.source_index) !== from
-      && Number(decimalAdd(candidate.usd_amount, outgoing.usd_amount, 10)) === 0);
-    if (!incoming) continue;
-    matched.add(outgoing);
-    matched.add(incoming);
+    const group = deposits.get(`${outgoing.effective_date}|${outgoing.usd_amount.slice(1)}`);
+    if (!group) continue;
+    const index = group.findIndex((event) => accountBySource.get(event.source_index) !== from);
+    if (index < 0) continue;
+    const [incoming] = group.splice(index, 1);
     const to = accountBySource.get(incoming.source_index)!;
     const booked = [outgoing, incoming].filter((leg) => existingKeys.has(keyOf.get(leg) ?? ''));
-    if (booked.length > 0) {
-      // Kept: the booked leg is marked duplicate by the preview, the other
-      // imports, and the pair nets to zero in the ledger.
-      for (const [event, other] of [[outgoing, incoming], [incoming, outgoing]] as const) {
-        const row = rowBySource.get(event.source_index);
-        if (!row || booked.includes(event)) continue;
-        row.reason = `与第 ${other.source_index} 行是账户间内部互转（${from} → ${to}）。账本已按单账户导出记了第 ${other.source_index} 行，补记本行使两笔合计为 0。`;
-      }
-      continue;
-    }
-    paired.add(outgoing);
-    paired.add(incoming);
+    // A leg already booked must keep its counterpart to preserve the net balance.
     for (const [event, other] of [[outgoing, incoming], [incoming, outgoing]] as const) {
-      const row = rowBySource.get(event.source_index);
-      if (!row) continue;
-      row.item = undefined;
-      row.category = 'cash_event';
-      row.default_status = 'ignore';
-      row.reason = `与第 ${other.source_index} 行是账户间内部互转（${from} → ${to}），合计为 0，不写入。`;
+      const row = rowBySource.get(event.source_index)!;
+      const reason = `与第 ${other.source_index} 行是账户间内部互转（${from} → ${to}）`;
+      if (booked.length === 0) {
+        paired.add(event);
+        row.item = undefined;
+        row.default_status = 'ignore';
+        row.reason = `${reason}，合计为 0，不写入。`;
+      } else if (!booked.includes(event)) {
+        row.reason = `${reason}。账本已按单账户导出记了第 ${other.source_index} 行，补记本行使两笔合计为 0。`;
+      }
     }
   }
   return paired.size === 0 ? items : items.filter((item) => !paired.has(item as LedgerCashEvent));
@@ -958,6 +968,7 @@ function mergeDailyFxConversion(
       kept.push(item);
     }
   }
+  if (!byDate.size) return items;
   const rowBySource = new Map(rows.map((row) => [row.source_index, row]));
   for (const [date, events] of byDate) {
     events.sort((a, b) => a.source_index - b.source_index);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAccounts, useCashflows, usePortfolioHistory, useSettings, useTransactions } from '@/hooks/usePortfolio';
-import { useDailyPrices, type PriceBounds, type PriceMap } from '@/hooks/useDailyPrices';
-import { aggregatePositions } from '@/lib/calc/position';
+import { useDailyPrices, type PriceMap } from '@/hooks/useDailyPrices';
+import { aggregatePositions, type Position } from '@/lib/calc/position';
 import {
   buildLedger,
   prepareLedgerSeries,
@@ -46,6 +46,8 @@ interface Options {
   quotes?: readonly Quote[];
   /** Fetch live quotes for held tickers and the benchmark when `quotes` is absent. */
   live?: boolean;
+  /** The overview already computed the same positions, including closed lots. */
+  positions?: readonly Position[];
   statementCash?: readonly StatementCash[];
 }
 
@@ -89,32 +91,26 @@ export function useLedger(options: Options = {}): LedgerModel {
   const flows = cashflows.data;
   const ledger = useMemo(() => buildLedger(txns ?? [], flows ?? []), [txns, flows]);
 
-  const tickers = useMemo(() => [...new Set(ledger.trades.map((trade) => trade.ticker))], [ledger]);
-  const startDate = useMemo(() => {
-    const dates = [...ledger.trades.map((t) => t.date), ...ledger.cash.map((e) => e.date)].sort();
-    return dates[0] ?? null;
-  }, [ledger]);
-  const heldTickers = useMemo(() => {
-    const shares = new Map<string, number>();
-    for (const trade of ledger.trades) shares.set(trade.ticker, (shares.get(trade.ticker) ?? 0) + (trade.side === 'buy' ? trade.shares : -trade.shares));
-    return [...shares].filter(([, value]) => Math.abs(value) > 1e-9).map(([ticker]) => ticker);
-  }, [ledger]);
-  const tickerBounds = useMemo<PriceBounds>(() => {
-    const bounds = new Map<string, { startDate: string; endDate: string }>();
-    for (const trade of ledger.trades) {
-      const current = bounds.get(trade.ticker);
-      if (!current) bounds.set(trade.ticker, { startDate: trade.date, endDate: trade.date });
-      else {
-        if (trade.date < current.startDate) current.startDate = trade.date;
-        if (trade.date > current.endDate) current.endDate = trade.date;
-      }
+  // The normalized ledger is already chronological.
+  const startDate = [ledger.trades[0]?.date, ledger.cash[0]?.date].sort()[0] ?? null;
+  const today = isoDateInNewYork(new Date());
+  const { tickers, heldTickers, tickerBounds } = useMemo(() => {
+    const tickerBounds = new Map<string, { startDate: string; endDate: string }>();
+    const quantities = new Map<string, number>();
+    for (const { ticker, date, side, shares } of ledger.trades) {
+      const bounds = tickerBounds.get(ticker);
+      if (bounds) bounds.endDate = date;
+      else tickerBounds.set(ticker, { startDate: date, endDate: date });
+      quantities.set(ticker, (quantities.get(ticker) ?? 0) + (side === 'buy' ? shares : -shares));
     }
-    for (const ticker of heldTickers) {
-      const current = bounds.get(ticker);
-      if (current) current.endDate = isoDateInNewYork(new Date());
+    const heldTickers = [];
+    for (const [ticker, quantity] of quantities) {
+      if (Math.abs(quantity) <= 1e-9) continue;
+      tickerBounds.get(ticker)!.endDate = today;
+      heldTickers.push(ticker);
     }
-    return bounds;
-  }, [ledger, heldTickers]);
+    return { tickers: [...tickerBounds.keys()], heldTickers, tickerBounds };
+  }, [ledger, today]);
   const closes = useDailyPrices(tickers, startDate, 'close', tickerBounds);
   const benchmarkTickers = useMemo(() => [benchmark], [benchmark]);
   const benchmarkPrices = useDailyPrices(benchmarkTickers, startDate, 'adjusted');
@@ -130,7 +126,7 @@ export function useLedger(options: Options = {}): LedgerModel {
     return map;
   }, [quotes]);
 
-  const asOfDate = latestPrices ? isoDateInNewYork(new Date()) : undefined;
+  const asOfDate = latestPrices ? today : undefined;
   const [calculation, setCalculation] = useState<SeriesCalculation | null>(null);
   const seriesReady = ready && !pricesLoading && !priceBackfillPending
     && calculation?.ledger === ledger
@@ -164,9 +160,9 @@ export function useLedger(options: Options = {}): LedgerModel {
 
   const displayedShares = useMemo(() => {
     const map = new Map<string, number>();
-    for (const position of aggregatePositions(txns ?? [])) map.set(position.ticker, position.shares);
+    for (const position of options.positions ?? aggregatePositions(txns ?? [])) map.set(position.ticker, position.shares);
     return map;
-  }, [txns]);
+  }, [txns, options.positions]);
 
   const shareSeries = shareCache.data?.series;
   const shareCacheReturn = shareSeries && shareSeries.length > 0

@@ -42,7 +42,7 @@ export function aggregatePositions(transactions: TxnRow[]): Position[] {
     // are often newest-first (Schwab lists a same-day Sell above its Buy), so
     // insertion order cannot be trusted; applying the sell first would find
     // no lot, drop it, and leave a phantom holding.
-    const sorted = [...txns].sort((a, b) =>
+    txns.sort((a, b) =>
       a.trade_date.localeCompare(b.trade_date)
       || (a.side === b.side ? 0 : a.side === 'buy' ? -1 : 1)
       || a.created_at.localeCompare(b.created_at)
@@ -55,11 +55,12 @@ export function aggregatePositions(transactions: TxnRow[]): Position[] {
     // FIFO tracking
     const fifoQueue: Array<{ shares: number; unitCost: number }> = [];
 
+    let firstOpen = 0;
     let realizedUsd = 0;
     let totalBoughtUsd = 0;
     let buyCount = 0;
 
-    for (const tx of sorted) {
+    for (const tx of txns) {
       const sh = Number(tx.shares);
       const px = Number(tx.price);
 
@@ -78,13 +79,13 @@ export function aggregatePositions(transactions: TxnRow[]): Position[] {
         // reach this code the sell is always covered by available shares.
         let remaining = sh;
         const netSellPrice = sh > 0 ? transactionCashAmount(tx) / sh : px;
-        while (remaining > 1e-9 && fifoQueue.length > 0) {
-          const lot = fifoQueue[0];
+        while (remaining > 1e-9 && firstOpen < fifoQueue.length) {
+          const lot = fifoQueue[firstOpen];
           const take = Math.min(remaining, lot.shares);
           realizedUsd += take * (netSellPrice - lot.unitCost);
           lot.shares -= take;
           remaining -= take;
-          if (lot.shares <= 1e-9) fifoQueue.shift();
+          if (lot.shares <= 1e-9) firstOpen += 1;
         }
         // avg-cost: keep per-share basis, subtract proportional cost
         if (avgShares > 1e-9) {
@@ -99,21 +100,20 @@ export function aggregatePositions(transactions: TxnRow[]): Position[] {
       }
     }
 
-    const fifoShares = fifoQueue.reduce((acc, l) => acc + l.shares, 0);
-    const fifoCostTotal = fifoQueue.reduce((acc, l) => acc + l.shares * l.unitCost, 0);
-
-    // Use FIFO shares as the source of truth for shares (= avgShares within float tolerance)
-    const shares = fifoShares;
-    if (shares <= 1e-9) {
-      // Fully closed position — surface realized P/L but don't list as a current holding.
-      // We still emit it so callers can show "closed" history if they want; UI filters by shares>0.
+    // Keep closed positions for realized P/L, but count only open lots.
+    let shares = 0;
+    let fifoCostTotal = 0;
+    for (let i = firstOpen; i < fifoQueue.length; i++) {
+      const lot = fifoQueue[i];
+      shares += lot.shares;
+      fifoCostTotal += lot.shares * lot.unitCost;
     }
 
     out.push({
       ticker,
       shares,
       avgCost: avgShares > 1e-9 ? avgCostTotal / avgShares : 0,
-      fifoCost: fifoShares > 1e-9 ? fifoCostTotal / fifoShares : 0,
+      fifoCost: shares > 1e-9 ? fifoCostTotal / shares : 0,
       realizedUsd,
       totalBoughtUsd,
       buyCount,

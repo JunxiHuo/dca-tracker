@@ -204,6 +204,19 @@ assert.deepEqual(
   [['broker_deposit', '300.0000000000'], ['broker_withdrawal', '-80.0000000000']],
   'unpaired deposits and withdrawals stay external cash flows',
 );
+// Only exchange opposite legs from distinct accounts at the exact ten-place amount.
+const [transferHeader, incomingLeg, outgoingLeg] = ibkrInternalTransferText.split('\n');
+const transferPairs = ibkrImportAdapter.audit({ text: [
+  transferHeader,
+  incomingLeg.replace('33918', '18397'),
+  incomingLeg.replaceAll('500.0', '500.0000000001'),
+  incomingLeg,
+  outgoingLeg,
+  outgoingLeg,
+].join('\n') });
+assert.deepEqual(transferPairs.rows.map((row) => row.status), ['import', 'import', 'ignore', 'ignore', 'import']);
+assert.equal(transferPairs.cash_events[1].usd_amount, '500.0000000001');
+
 const officialIbkrShape = read('ibkr-activity-statement-official-en.csv');
 const officialIbkrPreview = ibkrImportAdapter.audit({ text: officialIbkrShape, fileName: 'activity-statement-trades.csv' });
 assert.equal(officialIbkrPreview.errors.length, 0, 'official IBKR Trades aliases should parse');

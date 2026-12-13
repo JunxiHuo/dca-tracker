@@ -131,7 +131,7 @@ export function useDailyPrices(symbols: string[], earliestDate: string | null, b
   const uniqSorted = useMemo(() => normalizeSymbols(symbols), [symbols]);
   const today = isoDateInNewYork(new Date());
   const enabled = uniqSorted.length > 0 && !!earliestDate;
-  const boundsKey = bounds ? JSON.stringify([...bounds]) : '';
+  const boundsKey = useMemo(() => bounds ? JSON.stringify([...bounds]) : '', [bounds]);
   const stored = useQuery<PriceMap>({
     queryKey: ['daily_prices', uniqSorted.join(','), earliestDate, basis],
     enabled,

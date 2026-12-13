@@ -5,22 +5,24 @@ import {
   fixedDecimal,
   makeImportKey,
   normalizeAction,
-  normalizeHeader,
   normalizeTicker,
   parseDate,
   parseDecimal,
-  parseDelimited,
   rowsForItems,
   signedTradeAmount,
 } from './common.ts';
 import {
+  chooseSchwabTable,
+  decimalPlaces,
   exportSchwabTransactions,
+  isSchwabDepositAction,
   parseSchwabTransactions,
   SCHWAB_HEADERS,
   schwabDepositIdentity,
   schwabIdentity,
   schwabStockAllocationIdentity,
   type SchwabParseResult,
+  type SchwabTable,
 } from '../schwabTransactions.ts';
 import type {
   ImportDetection,
@@ -38,13 +40,6 @@ import type {
 type SchwabFields = Partial<Record<ImportRowField, string>>;
 type SchwabRowKind = 'buy' | 'sell' | LedgerCashEventType;
 
-interface SchwabTable {
-  delimiter: ',' | '\t';
-  rows: string[][];
-  errors: ReturnType<typeof parseDelimited>['errors'];
-  headerIndex: number;
-}
-
 interface SchwabParsedImport extends ParsedImport {
   legacy?: SchwabParseResult;
 }
@@ -56,16 +51,6 @@ const SHARES_DECIMAL_PLACES = 10;
 const PRICE_DECIMAL_PLACES = 12;
 const FEES_DECIMAL_PLACES = 10;
 const CASH_DECIMAL_PLACES = 10;
-
-const DEPOSIT_ACTIONS = new Set([
-  'ach transfer',
-  'cash deposit',
-  'deposit',
-  'direct deposit',
-  'electronic funds transfer',
-  'funds received',
-  'wire received',
-]);
 
 const WITHDRAWAL_ACTIONS = new Set([
   'ach withdrawal',
@@ -119,31 +104,16 @@ function legacyTrade(row: SchwabParseResult['rows'][number]): LedgerTrade {
   };
 }
 
-function legacyDeposit(row: SchwabParseResult['deposits'][number]): LedgerCashEvent {
+function legacyCashEvent(row: SchwabParseResult['deposits'][number] | SchwabParseResult['allocations'][number]): LedgerCashEvent {
+  const amount = fixedDecimal(String(row.amount), CASH_DECIMAL_PLACES);
   return {
     source: 'schwab',
     source_index: row.source_index,
-    effective_date: row.deposit_date,
-    event_type: 'broker_deposit',
+    effective_date: 'deposit_date' in row ? row.deposit_date : row.allocation_date,
+    event_type: 'deposit_date' in row ? 'broker_deposit' : 'stock_allocation',
     source_currency: 'USD',
-    source_amount: fixedDecimal(String(row.amount), CASH_DECIMAL_PLACES),
-    usd_amount: fixedDecimal(String(row.amount), CASH_DECIMAL_PLACES),
-    source_action: row.source_action,
-    source_description: row.source_description,
-    duplicate_ordinal: row.duplicate_ordinal,
-    import_key: row.import_key,
-  };
-}
-
-function legacyAllocation(row: SchwabParseResult['allocations'][number]): LedgerCashEvent {
-  return {
-    source: 'schwab',
-    source_index: row.source_index,
-    effective_date: row.allocation_date,
-    event_type: 'stock_allocation',
-    source_currency: 'USD',
-    source_amount: fixedDecimal(String(row.amount), CASH_DECIMAL_PLACES),
-    usd_amount: fixedDecimal(String(row.amount), CASH_DECIMAL_PLACES),
+    source_amount: amount,
+    usd_amount: amount,
     source_action: row.source_action,
     source_description: row.source_description,
     duplicate_ordinal: row.duplicate_ordinal,
@@ -160,19 +130,12 @@ function parseLegacy(legacy: SchwabParseResult): SchwabParsedImport {
       default_status: 'import' as const,
       item: legacyTrade(row),
     })),
-    ...legacy.deposits.map((row) => ({
+    ...[...legacy.deposits, ...legacy.allocations].map((row) => ({
       source_index: row.source_index,
       action: row.source_action,
       category: 'cash_event' as const,
       default_status: 'import' as const,
-      item: legacyDeposit(row),
-    })),
-    ...legacy.allocations.map((row) => ({
-      source_index: row.source_index,
-      action: row.source_action,
-      category: 'cash_event' as const,
-      default_status: 'import' as const,
-      item: legacyAllocation(row),
+      item: legacyCashEvent(row),
     })),
     ...legacy.ignored.map((row) => ({
       source_index: row.sourceIndex,
@@ -224,15 +187,9 @@ function parseActionKind(action: string, amount: string | null): SchwabRowKind |
   ) {
     return amount !== null && Number(amount) < 0 ? 'broker_withdrawal' : 'broker_deposit';
   }
-  if (DEPOSIT_ACTIONS.has(normalized)) return 'broker_deposit';
+  if (isSchwabDepositAction(normalized)) return 'broker_deposit';
   if (WITHDRAWAL_ACTIONS.has(normalized)) return 'broker_withdrawal';
   return null;
-}
-
-function decimalPlaces(value: string): number {
-  const normalized = value.trim().replace(/[$,]/g, '').replace(/^\((.*)\)$/, '$1');
-  const match = normalized.match(/\.(\d+)/);
-  return match?.[1].length ?? 0;
 }
 
 function parseDecimalField(
@@ -440,11 +397,8 @@ function parseTable(table: SchwabTable): SchwabParsedImport {
 
   for (let index = 0; index < Math.min(body.length, MAX_ROWS); index += 1) {
     const sourceIndex = table.headerIndex + index + 2;
-    const cells = Array.from(
-      { length: SCHWAB_HEADERS.length },
-      (_, cellIndex) => body[index][cellIndex] ?? '',
-    );
-    if (cells.every((cell) => cell.trim() === '')) continue;
+    const cells = body[index];
+    if (SCHWAB_HEADERS.every((_, column) => !cells[column]?.trim())) continue;
     const fields = sourceFields(cells);
     const parsedRow = parseSchwabRow(sourceIndex, fields);
     parsedRow.source_fields = fields;
@@ -465,27 +419,8 @@ function parseTable(table: SchwabTable): SchwabParsedImport {
   };
 }
 
-function chooseTable(text: string): SchwabTable | null {
-  const candidates: SchwabTable[] = [];
-  for (const delimiter of ['\t', ','] as const) {
-    const parsed = parseDelimited(text, delimiter);
-    const headerIndex = parsed.rows.findIndex((row) => SCHWAB_HEADERS.every(
-      (header, index) => normalizeHeader(row[index] ?? '') === normalizeHeader(header),
-    ));
-    if (headerIndex >= 0) {
-      candidates.push({
-        delimiter,
-        rows: parsed.rows,
-        errors: parsed.errors,
-        headerIndex,
-      });
-    }
-  }
-  return candidates.sort((left, right) => left.headerIndex - right.headerIndex)[0] ?? null;
-}
-
 function parseInput(input: ImportInput): SchwabParsedImport {
-  const table = chooseTable(input.text);
+  const table = chooseSchwabTable(input.text);
   if (table) return parseTable(table);
   // Keep direct-call compatibility for the six-column Portfolio CSV shape.
   return parseLegacy(parseSchwabTransactions(input.text));
@@ -495,7 +430,8 @@ export const schwabLedgerImportAdapter: PortfolioImportAdapter<SchwabParsedImpor
   source: 'schwab',
 
   detect(input) {
-    return parseInput(input).detection;
+    const table = chooseSchwabTable(input.text);
+    return table ? detectionFromTable(table) : detectionFromLegacy(parseSchwabTransactions(input.text));
   },
 
   parse: parseInput,

@@ -14,6 +14,7 @@ import {
   type LucideIcon,
 } from '@/components/icons';
 import { cn } from '@/lib/utils';
+import { DESKTOP_QUERY, useMediaQuery } from '@/hooks/useMediaQuery';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { MarketStatusBar } from '@/components/MarketStatusBar';
 import { RouteFallback } from '@/components/RouteFallback';
@@ -233,6 +234,7 @@ function RouteTabs({ section }: { section: NavItem['section'] }) {
  * accessibility tree as the single `h1`.
  */
 function TopBar({ title, section }: { title: string; section: NavItem['section'] }) {
+  const desktop = useMediaQuery(DESKTOP_QUERY);
   // On phones the bottom nav already lists every analysis view, so repeating
   // them as tabs only costs a header row under the Dynamic Island.
   const tabsInBottomNav = NAV.filter((item) => item.section === section).every((item) =>
@@ -247,18 +249,8 @@ function TopBar({ title, section }: { title: string; section: NavItem['section']
           <div className={cn('min-w-0 overflow-x-auto', tabsInBottomNav ? 'hidden lg:block lg:flex-1' : 'flex-1')}>
             <RouteTabs section={section} />
           </div>
-          {/* One header row on phones: the market status sits beside the tabs instead of under them. */}
-          <div className={cn('lg:hidden', tabsInBottomNav ? 'min-w-0 flex-1' : 'shrink-0')}>
-            <MarketStatusBar className="flex" compact />
-          </div>
+          <MarketStatusBar className={cn('flex', !desktop && tabsInBottomNav ? 'min-w-0 flex-1' : 'shrink-0')} compact={!desktop} />
           <LocalBadge className="hidden sm:inline-flex lg:hidden" />
-          <div className="lg:hidden">
-            <ThemeToggle />
-          </div>
-        </div>
-
-        <div className="hidden items-center gap-3 lg:flex lg:shrink-0">
-          <MarketStatusBar className="flex" />
           <ThemeToggle />
         </div>
       </div>

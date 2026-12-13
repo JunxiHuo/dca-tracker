@@ -2,9 +2,9 @@
 
 ## Rules
 
-- Never edit an applied migration.
-- Add the next migration file for schema, RPC, RLS, policy, trigger, or function
-  changes.
+CI compares migration blobs and ordering against the base commit. Add schema
+changes in a new file following the existing migration sequence.
+
 - Prefer idempotent statements where they are compatible with the intended
   change.
 - Review security-definer functions and grants explicitly.
@@ -14,8 +14,7 @@
 
 1. Read the current migration tail and all callers affected by the change.
 2. Add a new migration under `supabase/migrations/`.
-3. Verify filename order and update `supabase/README.md` if the latest bound
-   changes.
+3. Run `test:migration-numbering` and `test:migration-overloads` locally.
 4. Apply to a development project or fresh local database.
 5. Verify RLS, function grants, and expected rows.
 6. For performance changes, run:
@@ -36,6 +35,6 @@ and portfolio history.
 
 ## Share Privacy Review
 
-For every public RPC change, confirm that the response contains no absolute
-amounts, cashflows, transaction data, exchange loss, contact details, or values
-that can reconstruct private amounts.
+Run `test:share-privacy` for the report and owner-opted-in full scopes. Review
+combinations of fields and verify actual permissions on an isolated database.
+See [the share boundary](../architecture/performance-and-privacy.md).

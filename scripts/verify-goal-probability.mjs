@@ -27,6 +27,9 @@ const baseline = simulateQqqmGoal(input);
 assert.ok(baseline);
 assert.equal(baseline.pathCount, 4_000);
 assert.equal(baseline.asOf, '2026-09-05');
+// Fixed seed: preserve both the sampled paths and the first-passage quantiles.
+assert.deepEqual(baseline.quantiles, { p10: 73 / 12, p25: 95 / 12, p50: 137 / 12, p75: 199 / 12, p90: 286 / 12 });
+assert.deepEqual(baseline.successByYear.map((p) => p.probability), [0.40975, 0.68675, 0.839, 0.9115, 0.952, 0.974, 0.98675]);
 assert.deepEqual(
   baseline.successByYear.map((point) => point.years),
   GOAL_HORIZONS_YEARS,

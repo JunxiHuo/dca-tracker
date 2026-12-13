@@ -21,76 +21,7 @@
 
 import { forwardRef } from 'react';
 import type { LucideIcon, LucideProps } from 'lucide-react';
-import {
-  Activity as ActivityBase,
-  AlertTriangle as AlertTriangleBase,
-  ArrowDown as ArrowDownBase,
-  ArrowLeft as ArrowLeftBase,
-  ArrowRight as ArrowRightBase,
-  ArrowUp as ArrowUpBase,
-  ArrowUpRight as ArrowUpRightBase,
-  Ban as BanBase,
-  BarChart3 as BarChart3Base,
-  Beaker as BeakerBase,
-  BookOpen as BookOpenBase,
-  Briefcase as BriefcaseBase,
-  Calculator as CalculatorBase,
-  CalendarDays as CalendarDaysBase,
-  Check as CheckBase,
-  CheckCircle2 as CheckCircle2Base,
-  ChevronDown as ChevronDownBase,
-  ChevronLeft as ChevronLeftBase,
-  ChevronRight as ChevronRightBase,
-  ChevronUp as ChevronUpBase,
-  ChevronsUpDown as ChevronsUpDownBase,
-  Clock as ClockBase,
-  Columns3 as Columns3Base,
-  Copy as CopyBase,
-  Database as DatabaseBase,
-  Download as DownloadBase,
-  EyeOff as EyeOffBase,
-  FileCheck2 as FileCheck2Base,
-  FileSpreadsheet as FileSpreadsheetBase,
-  FileUp as FileUpBase,
-  Info as InfoBase,
-  KeyRound as KeyRoundBase,
-  Laptop as LaptopBase,
-  Layers as LayersBase,
-  LayoutDashboard as LayoutDashboardBase,
-  LineChart as LineChartBase,
-  List as ListBase,
-  LoaderCircle as LoaderCircleBase,
-  LockKeyhole as LockKeyholeBase,
-  LogOut as LogOutBase,
-  Mail as MailBase,
-  Minus as MinusBase,
-  Monitor as MonitorBase,
-  Moon as MoonBase,
-  MoreVertical as MoreVerticalBase,
-  PanelLeftClose as PanelLeftCloseBase,
-  PanelLeftOpen as PanelLeftOpenBase,
-  Pencil as PencilBase,
-  Plus as PlusBase,
-  PlusCircle as PlusCircleBase,
-  RefreshCw as RefreshCwBase,
-  RotateCcw as RotateCcwBase,
-  Scale as ScaleBase,
-  Search as SearchBase,
-  Settings as SettingsBase,
-  ShieldCheck as ShieldCheckBase,
-  ShieldQuestion as ShieldQuestionBase,
-  Sun as SunBase,
-  Target as TargetBase,
-  Trash2 as Trash2Base,
-  TrendingDown as TrendingDownBase,
-  TrendingUp as TrendingUpBase,
-  TriangleAlert as TriangleAlertBase,
-  Upload as UploadBase,
-  UserRound as UserRoundBase,
-  WalletCards as WalletCardsBase,
-  Wifi as WifiBase,
-  X as XBase,
-} from 'lucide-react';
+import * as Icons from 'lucide-react';
 
 export type { LucideIcon, LucideProps };
 
@@ -102,71 +33,71 @@ function decorative(Base: LucideIcon, displayName: string): LucideIcon {
   return Icon as unknown as LucideIcon;
 }
 
-export const Activity = decorative(ActivityBase, 'Activity');
-export const AlertTriangle = decorative(AlertTriangleBase, 'AlertTriangle');
-export const ArrowDown = decorative(ArrowDownBase, 'ArrowDown');
-export const ArrowLeft = decorative(ArrowLeftBase, 'ArrowLeft');
-export const ArrowRight = decorative(ArrowRightBase, 'ArrowRight');
-export const ArrowUp = decorative(ArrowUpBase, 'ArrowUp');
-export const ArrowUpRight = decorative(ArrowUpRightBase, 'ArrowUpRight');
-export const Ban = decorative(BanBase, 'Ban');
-export const BarChart3 = decorative(BarChart3Base, 'BarChart3');
-export const Beaker = decorative(BeakerBase, 'Beaker');
-export const BookOpen = decorative(BookOpenBase, 'BookOpen');
-export const Briefcase = decorative(BriefcaseBase, 'Briefcase');
-export const Calculator = decorative(CalculatorBase, 'Calculator');
-export const CalendarDays = decorative(CalendarDaysBase, 'CalendarDays');
-export const Check = decorative(CheckBase, 'Check');
-export const CheckCircle2 = decorative(CheckCircle2Base, 'CheckCircle2');
-export const ChevronDown = decorative(ChevronDownBase, 'ChevronDown');
-export const ChevronLeft = decorative(ChevronLeftBase, 'ChevronLeft');
-export const ChevronRight = decorative(ChevronRightBase, 'ChevronRight');
-export const ChevronUp = decorative(ChevronUpBase, 'ChevronUp');
-export const ChevronsUpDown = decorative(ChevronsUpDownBase, 'ChevronsUpDown');
-export const Clock = decorative(ClockBase, 'Clock');
-export const Columns3 = decorative(Columns3Base, 'Columns3');
-export const Copy = decorative(CopyBase, 'Copy');
-export const Database = decorative(DatabaseBase, 'Database');
-export const Download = decorative(DownloadBase, 'Download');
-export const EyeOff = decorative(EyeOffBase, 'EyeOff');
-export const FileCheck2 = decorative(FileCheck2Base, 'FileCheck2');
-export const FileSpreadsheet = decorative(FileSpreadsheetBase, 'FileSpreadsheet');
-export const FileUp = decorative(FileUpBase, 'FileUp');
-export const Info = decorative(InfoBase, 'Info');
-export const KeyRound = decorative(KeyRoundBase, 'KeyRound');
-export const Laptop = decorative(LaptopBase, 'Laptop');
-export const Layers = decorative(LayersBase, 'Layers');
-export const LayoutDashboard = decorative(LayoutDashboardBase, 'LayoutDashboard');
-export const LineChart = decorative(LineChartBase, 'LineChart');
-export const List = decorative(ListBase, 'List');
-export const LoaderCircle = decorative(LoaderCircleBase, 'LoaderCircle');
-export const LockKeyhole = decorative(LockKeyholeBase, 'LockKeyhole');
-export const LogOut = decorative(LogOutBase, 'LogOut');
-export const Mail = decorative(MailBase, 'Mail');
-export const Minus = decorative(MinusBase, 'Minus');
-export const Monitor = decorative(MonitorBase, 'Monitor');
-export const Moon = decorative(MoonBase, 'Moon');
-export const MoreVertical = decorative(MoreVerticalBase, 'MoreVertical');
-export const PanelLeftClose = decorative(PanelLeftCloseBase, 'PanelLeftClose');
-export const PanelLeftOpen = decorative(PanelLeftOpenBase, 'PanelLeftOpen');
-export const Pencil = decorative(PencilBase, 'Pencil');
-export const Plus = decorative(PlusBase, 'Plus');
-export const PlusCircle = decorative(PlusCircleBase, 'PlusCircle');
-export const RefreshCw = decorative(RefreshCwBase, 'RefreshCw');
-export const RotateCcw = decorative(RotateCcwBase, 'RotateCcw');
-export const Scale = decorative(ScaleBase, 'Scale');
-export const Search = decorative(SearchBase, 'Search');
-export const Settings = decorative(SettingsBase, 'Settings');
-export const ShieldCheck = decorative(ShieldCheckBase, 'ShieldCheck');
-export const ShieldQuestion = decorative(ShieldQuestionBase, 'ShieldQuestion');
-export const Sun = decorative(SunBase, 'Sun');
-export const Target = decorative(TargetBase, 'Target');
-export const Trash2 = decorative(Trash2Base, 'Trash2');
-export const TrendingDown = decorative(TrendingDownBase, 'TrendingDown');
-export const TrendingUp = decorative(TrendingUpBase, 'TrendingUp');
-export const TriangleAlert = decorative(TriangleAlertBase, 'TriangleAlert');
-export const Upload = decorative(UploadBase, 'Upload');
-export const UserRound = decorative(UserRoundBase, 'UserRound');
-export const WalletCards = decorative(WalletCardsBase, 'WalletCards');
-export const Wifi = decorative(WifiBase, 'Wifi');
-export const X = decorative(XBase, 'X');
+export const Activity = /* @__PURE__ */ decorative(Icons.Activity, 'Activity');
+export const AlertTriangle = /* @__PURE__ */ decorative(Icons.AlertTriangle, 'AlertTriangle');
+export const ArrowDown = /* @__PURE__ */ decorative(Icons.ArrowDown, 'ArrowDown');
+export const ArrowLeft = /* @__PURE__ */ decorative(Icons.ArrowLeft, 'ArrowLeft');
+export const ArrowRight = /* @__PURE__ */ decorative(Icons.ArrowRight, 'ArrowRight');
+export const ArrowUp = /* @__PURE__ */ decorative(Icons.ArrowUp, 'ArrowUp');
+export const ArrowUpRight = /* @__PURE__ */ decorative(Icons.ArrowUpRight, 'ArrowUpRight');
+export const Ban = /* @__PURE__ */ decorative(Icons.Ban, 'Ban');
+export const BarChart3 = /* @__PURE__ */ decorative(Icons.BarChart3, 'BarChart3');
+export const Beaker = /* @__PURE__ */ decorative(Icons.Beaker, 'Beaker');
+export const BookOpen = /* @__PURE__ */ decorative(Icons.BookOpen, 'BookOpen');
+export const Briefcase = /* @__PURE__ */ decorative(Icons.Briefcase, 'Briefcase');
+export const Calculator = /* @__PURE__ */ decorative(Icons.Calculator, 'Calculator');
+export const CalendarDays = /* @__PURE__ */ decorative(Icons.CalendarDays, 'CalendarDays');
+export const Check = /* @__PURE__ */ decorative(Icons.Check, 'Check');
+export const CheckCircle2 = /* @__PURE__ */ decorative(Icons.CheckCircle2, 'CheckCircle2');
+export const ChevronDown = /* @__PURE__ */ decorative(Icons.ChevronDown, 'ChevronDown');
+export const ChevronLeft = /* @__PURE__ */ decorative(Icons.ChevronLeft, 'ChevronLeft');
+export const ChevronRight = /* @__PURE__ */ decorative(Icons.ChevronRight, 'ChevronRight');
+export const ChevronUp = /* @__PURE__ */ decorative(Icons.ChevronUp, 'ChevronUp');
+export const ChevronsUpDown = /* @__PURE__ */ decorative(Icons.ChevronsUpDown, 'ChevronsUpDown');
+export const Clock = /* @__PURE__ */ decorative(Icons.Clock, 'Clock');
+export const Columns3 = /* @__PURE__ */ decorative(Icons.Columns3, 'Columns3');
+export const Copy = /* @__PURE__ */ decorative(Icons.Copy, 'Copy');
+export const Database = /* @__PURE__ */ decorative(Icons.Database, 'Database');
+export const Download = /* @__PURE__ */ decorative(Icons.Download, 'Download');
+export const EyeOff = /* @__PURE__ */ decorative(Icons.EyeOff, 'EyeOff');
+export const FileCheck2 = /* @__PURE__ */ decorative(Icons.FileCheck2, 'FileCheck2');
+export const FileSpreadsheet = /* @__PURE__ */ decorative(Icons.FileSpreadsheet, 'FileSpreadsheet');
+export const FileUp = /* @__PURE__ */ decorative(Icons.FileUp, 'FileUp');
+export const Info = /* @__PURE__ */ decorative(Icons.Info, 'Info');
+export const KeyRound = /* @__PURE__ */ decorative(Icons.KeyRound, 'KeyRound');
+export const Laptop = /* @__PURE__ */ decorative(Icons.Laptop, 'Laptop');
+export const Layers = /* @__PURE__ */ decorative(Icons.Layers, 'Layers');
+export const LayoutDashboard = /* @__PURE__ */ decorative(Icons.LayoutDashboard, 'LayoutDashboard');
+export const LineChart = /* @__PURE__ */ decorative(Icons.LineChart, 'LineChart');
+export const List = /* @__PURE__ */ decorative(Icons.List, 'List');
+export const LoaderCircle = /* @__PURE__ */ decorative(Icons.LoaderCircle, 'LoaderCircle');
+export const LockKeyhole = /* @__PURE__ */ decorative(Icons.LockKeyhole, 'LockKeyhole');
+export const LogOut = /* @__PURE__ */ decorative(Icons.LogOut, 'LogOut');
+export const Mail = /* @__PURE__ */ decorative(Icons.Mail, 'Mail');
+export const Minus = /* @__PURE__ */ decorative(Icons.Minus, 'Minus');
+export const Monitor = /* @__PURE__ */ decorative(Icons.Monitor, 'Monitor');
+export const Moon = /* @__PURE__ */ decorative(Icons.Moon, 'Moon');
+export const MoreVertical = /* @__PURE__ */ decorative(Icons.MoreVertical, 'MoreVertical');
+export const PanelLeftClose = /* @__PURE__ */ decorative(Icons.PanelLeftClose, 'PanelLeftClose');
+export const PanelLeftOpen = /* @__PURE__ */ decorative(Icons.PanelLeftOpen, 'PanelLeftOpen');
+export const Pencil = /* @__PURE__ */ decorative(Icons.Pencil, 'Pencil');
+export const Plus = /* @__PURE__ */ decorative(Icons.Plus, 'Plus');
+export const PlusCircle = /* @__PURE__ */ decorative(Icons.PlusCircle, 'PlusCircle');
+export const RefreshCw = /* @__PURE__ */ decorative(Icons.RefreshCw, 'RefreshCw');
+export const RotateCcw = /* @__PURE__ */ decorative(Icons.RotateCcw, 'RotateCcw');
+export const Scale = /* @__PURE__ */ decorative(Icons.Scale, 'Scale');
+export const Search = /* @__PURE__ */ decorative(Icons.Search, 'Search');
+export const Settings = /* @__PURE__ */ decorative(Icons.Settings, 'Settings');
+export const ShieldCheck = /* @__PURE__ */ decorative(Icons.ShieldCheck, 'ShieldCheck');
+export const ShieldQuestion = /* @__PURE__ */ decorative(Icons.ShieldQuestion, 'ShieldQuestion');
+export const Sun = /* @__PURE__ */ decorative(Icons.Sun, 'Sun');
+export const Target = /* @__PURE__ */ decorative(Icons.Target, 'Target');
+export const Trash2 = /* @__PURE__ */ decorative(Icons.Trash2, 'Trash2');
+export const TrendingDown = /* @__PURE__ */ decorative(Icons.TrendingDown, 'TrendingDown');
+export const TrendingUp = /* @__PURE__ */ decorative(Icons.TrendingUp, 'TrendingUp');
+export const TriangleAlert = /* @__PURE__ */ decorative(Icons.TriangleAlert, 'TriangleAlert');
+export const Upload = /* @__PURE__ */ decorative(Icons.Upload, 'Upload');
+export const UserRound = /* @__PURE__ */ decorative(Icons.UserRound, 'UserRound');
+export const WalletCards = /* @__PURE__ */ decorative(Icons.WalletCards, 'WalletCards');
+export const Wifi = /* @__PURE__ */ decorative(Icons.Wifi, 'Wifi');
+export const X = /* @__PURE__ */ decorative(Icons.X, 'X');

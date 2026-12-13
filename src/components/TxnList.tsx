@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowDown, ArrowUp, ChevronsUpDown, Columns3, MoreVertical, Pencil, Trash2 } from '@/components/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -34,6 +34,7 @@ import {
   type TxnSortKey,
 } from '@/lib/ledgerSort';
 import { coordinateEtfHoldings } from '@/lib/etfHoldings';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useEnterMotion } from '@/hooks/useEnterMotion';
 
 type TxnRow = Database['public']['Tables']['transactions']['Row'];
@@ -99,6 +100,7 @@ export function TxnListSkeleton() {
 }
 
 export function TxnList({ rows, emptyText = '暂无交易', sort: controlledSort, onSortChange }: Props) {
+  const desktop = useMediaQuery('(min-width: 768px)');
   const enter = useEnterMotion();
   const qc = useQueryClient();
   const [editing, setEditing] = useState<TxnRow | null>(null);
@@ -147,191 +149,159 @@ export function TxnList({ rows, emptyText = '暂无交易', sort: controlledSort
     );
   }
 
+  // Only mount the visible layout. Filtering a full page must also remove
+  // stale rows immediately instead of waiting for 50 layout/exit animations.
+  const entries = sorted.map((t, i) => {
+    const cash = transactionCashEffect(t);
+    const fee = transactionFee(t);
+    const name = getTickerName(t.ticker);
+    const shares = Number(t.shares).toFixed(4);
+    const date = shortDate(t.trade_date);
+    const event = tradeEventChip(t.side);
+    const badge = (
+      <StatusBadge tone={event.tone} className={cn('text-[10px]', !desktop && 'shrink-0 whitespace-nowrap px-1.5')}>
+        {t.side === 'sell' ? '卖' : '买'}
+      </StatusBadge>
+    );
+    const amount = (
+      <NumericCell
+        value={usd.format(cash)}
+        unit={desktop ? (cash >= 0 ? '现金流入' : '现金流出') : <KindBadge kind={t.kind} />}
+        valueClassName={changeColor(cash)}
+      />
+    );
+    const menu = !READ_ONLY_SHARE && <RowMenu row={t} onEdit={setEditing} onDelete={setDeleting} />;
+    const cells = desktop ? (
+      <>
+        <td className="px-4 py-2.5 font-num text-[12px] text-muted-foreground">{date}</td>
+        <td className="px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <TickerAvatar ticker={t.ticker} />
+            <div className="min-w-0">
+              <div className="truncate font-semibold">
+                {t.ticker}
+                {name && <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">{name}</span>}
+              </div>
+              <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{t.kind === 'lumpsum' ? '建仓' : '定投'}</div>
+            </div>
+          </div>
+        </td>
+        {visible('event') && <td className="px-3 py-2.5">{badge}</td>}
+        {visible('quantity') && <td className="px-3 py-2.5 text-right"><NumericCell value={shares} unit="股" /></td>}
+        {visible('price') && (
+          <td className="px-3 py-2.5 text-right">
+            <NumericCell value={tradePriceLabel(t)} unit={tradePriceUnit(t, fee)} />
+          </td>
+        )}
+        <td className={cn('px-3 py-2.5 text-right font-medium tnum', changeColor(cash))}>{amount}</td>
+        {visible('note') && (
+          <td className="max-w-[16rem] truncate px-3 py-2.5 text-[12px] text-muted-foreground" title={t.note ?? undefined}>
+            {t.note || '—'}
+          </td>
+        )}
+        {menu && <td className="px-2 py-2.5 text-right">{menu}</td>}
+      </>
+    ) : (
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <TickerAvatar ticker={t.ticker} />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 font-semibold">{t.ticker}</span>
+              {name && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{name}</span>}
+              {badge}
+            </div>
+            <div className="mt-0.5 flex flex-wrap gap-x-1 font-num text-[11px] text-muted-foreground">
+              <span className="whitespace-nowrap">{date} · {shares} 股</span>
+              <span className="whitespace-nowrap">@ {tradePriceLabel(t)}</span>
+              {t.source_currency && t.source_currency.toUpperCase() !== 'USD' && (
+                <span className="whitespace-nowrap">· {usd.format(Number(t.price))} USD/股</span>
+              )}
+              {fee > 0 && <span className="whitespace-nowrap">· 费 {usd.format(fee)}</span>}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <div className="text-right font-medium tnum">{amount}</div>
+          {menu}
+        </div>
+      </div>
+    );
+    const className = desktop ? 'border-b border-border last:border-0 hover:bg-surface-elevated/40' : 'px-4 py-3';
+    const Row = desktop ? 'tr' : 'div';
+    if (controlled) return <Row key={t.id} className={className}>{cells}</Row>;
+    const AnimatedRow = desktop ? motion.tr : motion.div;
+    return (
+      <AnimatedRow
+        key={t.id} layout className={className}
+        {...enter({ opacity: 0, y: 4 }, { delay: i * 0.015 })}
+        animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: -8 }}
+      >
+        {cells}
+      </AnimatedRow>
+    );
+  });
+  const body = controlled ? entries : <AnimatePresence initial={false}>{entries}</AnimatePresence>;
+
   return (
     <>
       <Card className="overflow-hidden p-0">
-        {/* The chooser drives the desktop table only. */}
-        <div className="hidden items-center justify-end gap-3 border-b border-border px-4 py-1.5 md:flex">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs text-muted-foreground">
-                <Columns3 className="h-3.5 w-3.5" />
-                列
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>显示列</DropdownMenuLabel>
-              {(Object.keys(COLUMN_LABELS) as OptionalColumn[]).map((column) => (
-                <DropdownMenuCheckboxItem
-                  key={column}
-                  checked={visible(column)}
-                  onCheckedChange={() => toggleColumn(column)}
-                >
-                  {COLUMN_LABELS[column]}
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        {/* Desktop: one table, hairline separators, no vertical rules. */}
-        <div
-          className="hidden overflow-x-auto md:block"
-          tabIndex={0}
-          role="region"
-          aria-label="交易表格"
-        >
-          <table className="w-full min-w-[720px] text-sm">
-            <caption className="sr-only">交易记录</caption>
-            <thead>
-              <tr className="border-b border-border bg-surface-elevated/60 text-[11px] uppercase tracking-wider text-muted-foreground">
-                <SortableHeader label="日期" sortKey="date" sort={sort} onSort={setSort} className="w-28 px-4 py-2 text-left" />
-                <SortableHeader label="标的" sortKey="ticker" sort={sort} onSort={setSort} className="px-3 py-2 text-left" />
-                {visible('event') && <th scope="col" className="w-24 px-3 py-2 text-left font-medium">事件</th>}
-                {visible('quantity') && <th scope="col" className="w-28 px-3 py-2 text-right font-medium">数量</th>}
-                {visible('price') && <th scope="col" className="w-28 px-3 py-2 text-right font-medium">价格</th>}
-                <SortableHeader label="现金影响" sortKey="amount" sort={sort} onSort={setSort} className="w-32 px-3 py-2 text-right" />
-                {visible('note') && <th scope="col" className="px-3 py-2 text-left font-medium">备注</th>}
-                {!READ_ONLY_SHARE && (
-                  <th scope="col" className="w-12 px-2 py-2">
-                    <span className="sr-only">行操作</span>
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              <AnimatePresence initial={false}>
-                {sorted.map((t, i) => {
-                  const cashEffect = transactionCashEffect(t);
-                  const fee = transactionFee(t);
-                  const eventChip = tradeEventChip(t.side);
-                  return (
-                    <motion.tr
-                      key={t.id}
-                      layout
-                      {...enter({ opacity: 0, y: 4 }, { delay: i * 0.015 })}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, x: -8 }}
-                      className="border-b border-border last:border-0 hover:bg-surface-elevated/40"
+        {desktop ? (
+          <>
+            <div className="flex items-center justify-end gap-3 border-b border-border px-4 py-1.5">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs text-muted-foreground">
+                    <Columns3 className="h-3.5 w-3.5" />
+                    列
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuLabel>显示列</DropdownMenuLabel>
+                  {(Object.keys(COLUMN_LABELS) as OptionalColumn[]).map((column) => (
+                    <DropdownMenuCheckboxItem
+                      key={column}
+                      checked={visible(column)}
+                      onCheckedChange={() => toggleColumn(column)}
                     >
-                      <td className="px-4 py-2.5 font-num text-[12px] text-muted-foreground">
-                        {shortDate(t.trade_date)}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <TickerAvatar ticker={t.ticker} />
-                          <div className="min-w-0">
-                            <div className="truncate font-semibold">
-                              {t.ticker}
-                              {getTickerName(t.ticker) && (
-                                <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">{getTickerName(t.ticker)}</span>
-                              )}
-                            </div>
-                            <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                              {t.kind === 'lumpsum' ? '建仓' : '定投'}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      {visible('event') && (
-                        <td className="px-3 py-2.5">
-                          <StatusBadge tone={eventChip.tone} className="text-[10px]">
-                            {tradeSideShort(t.side)}
-                          </StatusBadge>
-                        </td>
-                      )}
-                      {visible('quantity') && (
-                        <td className="px-3 py-2.5 text-right">
-                          <NumericCell value={Number(t.shares).toFixed(4)} unit="股" />
-                        </td>
-                      )}
-                      {visible('price') && (
-                        <td className="px-3 py-2.5 text-right">
-                          <NumericCell value={tradePriceLabel(t)} unit={tradePriceUnit(t, fee)} />
-                        </td>
-                      )}
-                      <td className={cn('px-3 py-2.5 text-right font-medium tnum', changeColor(cashEffect))}>
-                        <NumericCell
-                          value={usd.format(cashEffect)}
-                          unit={cashEffect >= 0 ? '现金流入' : '现金流出'}
-                          valueClassName={changeColor(cashEffect)}
-                        />
-                      </td>
-                      {visible('note') && (
-                        <td className="max-w-[16rem] truncate px-3 py-2.5 text-[12px] text-muted-foreground" title={t.note ?? undefined}>
-                          {t.note || '—'}
-                        </td>
-                      )}
-                      {!READ_ONLY_SHARE && (
-                        <td className="px-2 py-2.5 text-right">
-                          <RowMenu row={t} onEdit={setEditing} onDelete={setDeleting} />
-                        </td>
-                      )}
-                    </motion.tr>
-                  );
-                })}
-              </AnimatePresence>
-            </tbody>
-          </table>
-        </div>
+                      {COLUMN_LABELS[column]}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
 
-        {/* Narrow: the same row, stacked. */}
-        <div className="divide-y divide-border md:hidden">
-          <AnimatePresence initial={false}>
-            {sorted.map((t, i) => {
-              const cashEffect = transactionCashEffect(t);
-              const fee = transactionFee(t);
-              const eventChip = tradeEventChip(t.side);
-              return (
-                <motion.div
-                  key={t.id}
-                  layout
-                  {...enter({ opacity: 0, y: 4 }, { delay: i * 0.015 })}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, x: -8 }}
-                  className="px-4 py-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <TickerAvatar ticker={t.ticker} />
-                      <div className="min-w-0">
-                        {/* The ticker and side never shrink; only the name gives way. */}
-                        <div className="flex items-center gap-1.5">
-                          <span className="shrink-0 font-semibold">{t.ticker}</span>
-                          {getTickerName(t.ticker) && (
-                            <span className="min-w-0 truncate text-[11px] text-muted-foreground">{getTickerName(t.ticker)}</span>
-                          )}
-                          <StatusBadge tone={eventChip.tone} className="shrink-0 whitespace-nowrap px-1.5 text-[10px]">
-                            {tradeSideShort(t.side)}
-                          </StatusBadge>
-                        </div>
-                        {/* Wraps between groups rather than truncating, so the trade price stays readable on phones. */}
-                        <div className="mt-0.5 flex flex-wrap gap-x-1 font-num text-[11px] text-muted-foreground">
-                          <span className="whitespace-nowrap">{shortDate(t.trade_date)} · {Number(t.shares).toFixed(4)} 股</span>
-                          <span className="whitespace-nowrap">@ {tradePriceLabel(t)}</span>
-                          {t.source_currency && t.source_currency.toUpperCase() !== 'USD' && (
-                            <span className="whitespace-nowrap">· {usd.format(Number(t.price))} USD/股</span>
-                          )}
-                          {fee > 0 && <span className="whitespace-nowrap">· 费 {usd.format(fee)}</span>}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <div className="text-right font-medium tnum">
-                        <NumericCell
-                          value={usd.format(cashEffect)}
-                          unit={<KindBadge kind={t.kind} />}
-                          valueClassName={changeColor(cashEffect)}
-                        />
-                      </div>
-                      {!READ_ONLY_SHARE && <RowMenu row={t} onEdit={setEditing} onDelete={setDeleting} />}
-                    </div>
-                  </div>
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
-        </div>
+            <div
+              className="overflow-x-auto"
+              tabIndex={0}
+              role="region"
+              aria-label="交易表格"
+            >
+              <table className="w-full min-w-[720px] text-sm">
+                <caption className="sr-only">交易记录</caption>
+                <thead>
+                  <tr className="border-b border-border bg-surface-elevated/60 text-[11px] uppercase tracking-wider text-muted-foreground">
+                    <SortableHeader label="日期" sortKey="date" sort={sort} onSort={setSort} className="w-28 px-4 py-2 text-left" />
+                    <SortableHeader label="标的" sortKey="ticker" sort={sort} onSort={setSort} className="px-3 py-2 text-left" />
+                    {visible('event') && <th scope="col" className="w-24 px-3 py-2 text-left font-medium">事件</th>}
+                    {visible('quantity') && <th scope="col" className="w-28 px-3 py-2 text-right font-medium">数量</th>}
+                    {visible('price') && <th scope="col" className="w-28 px-3 py-2 text-right font-medium">价格</th>}
+                    <SortableHeader label="现金影响" sortKey="amount" sort={sort} onSort={setSort} className="w-32 px-3 py-2 text-right" />
+                    {visible('note') && <th scope="col" className="px-3 py-2 text-left font-medium">备注</th>}
+                    {!READ_ONLY_SHARE && (
+                      <th scope="col" className="w-12 px-2 py-2">
+                        <span className="sr-only">行操作</span>
+                      </th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>{body}</tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <div className="divide-y divide-border">{body}</div>
+        )}
       </Card>
 
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
@@ -372,11 +342,6 @@ export function TxnList({ rows, emptyText = '暂无交易', sort: controlledSort
       </Dialog>
     </>
   );
-}
-
-/** One-character side for the list chip, so it never wraps on a phone. */
-function tradeSideShort(side: string | null | undefined): string {
-  return side === 'sell' ? '卖' : '买';
 }
 
 function tradePriceLabel(row: TxnRow): string {
@@ -453,7 +418,7 @@ function SortableHeader({
   );
 }
 
-function RowMenu({
+const RowMenu = memo(function RowMenu({
   row,
   onEdit,
   onDelete,
@@ -487,4 +452,4 @@ function RowMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});

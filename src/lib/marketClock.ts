@@ -1,25 +1,29 @@
+import { addIsoDays, isNyseHoliday } from './nyse-calendar.ts';
+
 /**
  * New York daylight-saving state and ET session windows shown in the viewer's
  * own time zone. Session boundaries themselves are New York wall-clock times
  * (see getUsMarketSession); only their local rendering shifts with DST.
  */
 const NEW_YORK = 'America/New_York';
-const DAY_MS = 86_400_000;
+
+function clockFormatter(timeZone?: string) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+}
+
+const nyFormatter = clockFormatter(NEW_YORK);
+
+function clockParts(at: Date, timeZone?: string) {
+  const formatter = timeZone === NEW_YORK ? nyFormatter : clockFormatter(timeZone);
+  return Object.fromEntries(formatter.formatToParts(at).map((p) => [p.type, p.value]));
+}
 
 /** Minutes east of UTC for `timeZone` at `at` (New York: -240 EDT, -300 EST). */
 export function zoneOffsetMinutes(at: Date, timeZone?: string): number {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    }).formatToParts(at).map((p) => [p.type, p.value]),
-  );
+  const parts = clockParts(at, timeZone);
   const wallAsUtc = Date.UTC(
     Number(parts.year),
     Number(parts.month) - 1,
@@ -29,10 +33,6 @@ export function zoneOffsetMinutes(at: Date, timeZone?: string): number {
     Number(parts.second),
   );
   return Math.round((wallAsUtc - Math.floor(at.getTime() / 1000) * 1000) / 60_000);
-}
-
-function addDays(iso: string, days: number): string {
-  return new Date(Date.parse(`${iso}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 /** Instant of a New York wall-clock time; `minutes` may exceed 24h to reach the next day. */
@@ -60,7 +60,7 @@ export function getNewYorkClock(now = new Date(), lookaheadDays = 7): NewYorkClo
   const etDate = new Date(now.getTime() + offset * 60_000).toISOString().slice(0, 10);
   let nextChange: NewYorkClock['nextChange'] = null;
   for (let day = 1; day <= lookaheadDays; day++) {
-    const date = addDays(etDate, day);
+    const date = addIsoDays(etDate, day);
     // Clocks change at 02:00 ET, so noon already carries the new offset.
     const noonOffset = zoneOffsetMinutes(newYorkWallTime(date, 12 * 60), NEW_YORK);
     if (noonOffset !== offset) {
@@ -83,18 +83,57 @@ export interface EtWindow {
   end: number;
 }
 
+export type UsMarketSessionKey = 'pre_market' | 'regular' | 'after_hours' | 'overnight' | 'closed';
+
+export interface UsMarketSession {
+  key: UsMarketSessionKey;
+  label: string;
+  detail: string;
+  isTrading: boolean;
+  isRegular: boolean;
+  /** ET wall-clock window of an open session, for rendering in the viewer's zone. */
+  window: EtWindow | null;
+}
+
+/** New York session windows for the header and the quote refresh interval. */
+export function getUsMarketSession(now = new Date()): UsMarketSession {
+  const parts = clockParts(now, NEW_YORK);
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+  const closed = (detail: string): UsMarketSession => ({
+    key: 'closed', label: '休市', detail, isTrading: false, isRegular: false, window: null,
+  });
+  if (weekday === 6 || (weekday === 0 && minutes < 20 * 60)) return closed('周末休市');
+  if (isNyseHoliday(date)) return closed('NYSE 节假日休市');
+  if (weekday === 5 && minutes >= 20 * 60) return closed('非交易时段');
+  if (minutes < 4 * 60 || minutes >= 20 * 60) {
+    const startDate = minutes < 4 * 60 ? addIsoDays(date, -1) : date;
+    return {
+      key: 'overnight', label: '夜盘', detail: '20:00-04:00 ET', isTrading: true, isRegular: false,
+      window: { startDate, start: 20 * 60, end: 4 * 60 },
+    };
+  }
+  if (minutes < 9 * 60 + 30) {
+    return {
+      key: 'pre_market', label: '早盘', detail: '04:00-09:30 ET', isTrading: true, isRegular: false,
+      window: { startDate: date, start: 4 * 60, end: 9 * 60 + 30 },
+    };
+  }
+  if (minutes < 16 * 60) {
+    return {
+      key: 'regular', label: '盘中', detail: '09:30-16:00 ET', isTrading: true, isRegular: true,
+      window: { startDate: date, start: 9 * 60 + 30, end: 16 * 60 },
+    };
+  }
+  return {
+    key: 'after_hours', label: '盘后', detail: '16:00-20:00 ET', isTrading: true, isRegular: false,
+    window: { startDate: date, start: 16 * 60, end: 20 * 60 },
+  };
+}
+
 function wallParts(at: Date, timeZone?: string) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).formatToParts(at).map((p) => [p.type, p.value]),
-  );
+  const parts = clockParts(at, timeZone);
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
