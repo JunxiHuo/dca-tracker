@@ -8,6 +8,7 @@
 | [02-removable-code.md](02-removable-code.md) | 删掉一半代码 | 能安全删除的约 1,050 行加 6 个依赖（1.6%）。全部做完产品决策，上限约 16% |
 | [03-fixed-bugs-property-tests.md](03-fixed-bugs-property-tests.md) | 每个已修 bug 写一个属性测试 | 99 个修复中 42 个是纯函数，可归成 12 组不变量 |
 | [04-implicit-invariants.md](04-implicit-invariants.md) | 隐式不变量的证明或反例 | 8 条成立，12 条已复现反例，1 条有年份期限 |
+| [05-property-coverage-and-proofs.md](05-property-coverage-and-proofs.md) | 2026-12-23 续做，12-25 上线 | 性质测试扩到四组并接入 CI，新增穷举证明，10 条新反例已修并于 2026-12-25 上线，首页与分享页去掉 recharts |
 
 ## 第二阶段优先级（都要先经用户授权）
 
