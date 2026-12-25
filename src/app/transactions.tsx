@@ -8,6 +8,7 @@ import { TxnForm } from '@/components/TxnForm';
 import { useTransactions } from '@/hooks/usePortfolio';
 import { useQuotes } from '@/hooks/useQuotes';
 import { aggregatePositions } from '@/lib/calc/position';
+import { bookedTrades } from '@/lib/calc/portfolioLedger';
 import { SchwabTransactionTools } from '@/components/SchwabTransactionTools';
 import { PortfolioImportTools } from '@/components/PortfolioImportTools';
 import { LedgerExportTools } from '@/components/LedgerExportTools';
@@ -19,7 +20,7 @@ export function TransactionsPage() {
   const { data: txns = [], isLoading } = useTransactions();
   const recent = txns.slice(0, 5);
   const positions = useMemo(
-    () => aggregatePositions(txns).filter((p) => p.shares > 1e-9),
+    () => aggregatePositions(bookedTrades(txns)).filter((p) => p.shares > 1e-9),
     [txns],
   );
   const symbols = useMemo(() => positions.map((p) => p.ticker), [positions]);

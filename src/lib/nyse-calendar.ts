@@ -2,8 +2,8 @@
  * NYSE full-closure dates (ISO YYYY-MM-DD) for 2026 / 2027 / 2028.
  * Source: NYSE Group official press release Dec 2025.
  *
- * Update yearly. Each year-end, append next year's holidays from
- * https://www.nyse.com/markets/hours-calendars
+ * Later years follow the NYSE closure rules until their dates are published at
+ * https://www.nyse.com/markets/hours-calendars and appended here.
  */
 export const NYSE_HOLIDAYS: Record<string, string[]> = {
   '2026': [
@@ -52,8 +52,81 @@ export function isoDateInNewYork(d: Date): string {
   return nyDate.format(d);
 }
 
+const LAST_PUBLISHED_YEAR = Object.keys(NYSE_HOLIDAYS).sort().at(-1)!;
+const ruleHolidaysByYear = new Map<string, string[]>();
+
 export function isNyseHoliday(iso: string): boolean {
-  return NYSE_HOLIDAYS[iso.slice(0, 4)]?.includes(iso) ?? false;
+  const year = iso.slice(0, 4);
+  if (year <= LAST_PUBLISHED_YEAR) return NYSE_HOLIDAYS[year]?.includes(iso) ?? false;
+  let holidays = ruleHolidaysByYear.get(year);
+  if (!holidays) {
+    holidays = nyseHolidaysByRule(Number(year));
+    ruleHolidaysByYear.set(year, holidays);
+  }
+  return holidays.includes(iso);
+}
+
+function weekdayOf(iso: string): number {
+  return new Date(`${iso}T00:00:00Z`).getUTCDay();
+}
+
+/** The `n`th given weekday of a month (1-12). */
+function nthWeekday(year: number, month: number, n: number, weekday: number): string {
+  const first = new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10);
+  return addIsoDays(first, ((weekday - weekdayOf(first) + 7) % 7) + (n - 1) * 7);
+}
+
+/** A weekend holiday is observed on the nearest weekday. */
+function observed(iso: string): string {
+  const weekday = weekdayOf(iso);
+  return addIsoDays(iso, weekday === 6 ? -1 : weekday === 0 ? 1 : 0);
+}
+
+/** Good Friday, from the Gregorian Easter algorithm (Meeus/Jones/Butcher). */
+function goodFriday(year: number): string {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  const easter = new Date(Date.UTC(year, Math.floor(n / 31) - 1, (n % 31) + 1)).toISOString().slice(0, 10);
+  return addIsoDays(easter, -2);
+}
+
+/** Regular closures. One-off closures, such as national mourning, are not predictable. */
+function nyseHolidaysByRule(year: number): string[] {
+  const newYear = `${year}-01-01`;
+  return [
+    // A Saturday New Year's Day is not observed on the Friday before.
+    ...(weekdayOf(newYear) === 6 ? [] : [observed(newYear)]),
+    nthWeekday(year, 1, 3, 1),
+    nthWeekday(year, 2, 3, 1),
+    goodFriday(year),
+    addIsoDays(nthWeekday(year, 6, 1, 1), -7),
+    observed(`${year}-06-19`),
+    observed(`${year}-07-04`),
+    nthWeekday(year, 9, 1, 1),
+    nthWeekday(year, 11, 4, 4),
+    observed(`${year}-12-25`),
+  ];
+}
+
+/**
+ * NYSE closes at 13:00 ET, and its late session at 17:00, on trading days that
+ * fall on July 3, December 24 or the day after Thanksgiving.
+ */
+export function isNyseEarlyClose(iso: string): boolean {
+  if (!isNyseTradingDay(iso)) return false;
+  const monthDay = iso.slice(5);
+  return monthDay === '07-03' || monthDay === '12-24'
+    || iso === addIsoDays(nthWeekday(Number(iso.slice(0, 4)), 11, 4, 4), 1);
+}
+
+/** Regular and after-hours closing times, in New York wall-clock minutes. */
+export function nyseCloseMinutes(iso: string): { regular: number; late: number } {
+  return isNyseEarlyClose(iso) ? { regular: 13 * 60, late: 17 * 60 } : { regular: 16 * 60, late: 20 * 60 };
 }
 
 export function isNyseTradingDay(iso: string): boolean {

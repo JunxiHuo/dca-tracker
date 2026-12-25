@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, property, example, knownBug, fc, finish } from './harness.ts';
 import {
+  bookedCashflows,
+  bookedTrades,
   buildLedger,
   buildLedgerSeries,
   ledgerCashBalance,
@@ -25,6 +27,8 @@ import {
 } from '../../src/lib/calc/portfolioLedger.ts';
 import { aggregatePositions, unrealizedPL, type Position, type TxnRow } from '../../src/lib/calc/position.ts';
 import { toUsdQuotes, usdRatesByTicker } from '../../src/lib/usdQuotes.ts';
+import { buildEquityHistory } from '../../src/lib/calc/history.ts';
+import { transactionCashEffect } from '../../src/lib/calc/transactionAmounts.ts';
 import type { Quote } from '../../src/lib/quote.ts';
 
 // ---------------------------------------------------------------------------
@@ -633,6 +637,72 @@ property('prepared series and summary exactly match a full build across successi
   return true;
 });
 
+describe('funding, valuation and causality');
+
+property('realized P&L summed over open and closed tickers equals a reference FIFO (ca82328)', [scenarioArb({ closeOut: true }), scenarioArb()], (closed, open) =>
+  [closed, open].every((s) => {
+    const expected = [...referenceFifo(s.rows).values()].reduce((sum, t) => sum + t.realized, 0);
+    return close(aggregatePositions(s.rows).reduce((sum, p) => sum + p.realizedUsd, 0), expected, 1e-9, 1e-6);
+  }));
+
+property('a foreign trade settles at native price x FX, whatever its stored USD price (30b9e9d)', [
+  fc.integer({ min: 1, max: 1000 }), fc.integer({ min: 100, max: 50_000 }), fc.double({ min: 0.01, max: 5, noNaN: true }), fc.constantFrom('buy', 'sell'),
+], (shares, cents, fx, side) => {
+  const row = { ...tx(dayStr(0), 'VOLV.ST', side as 'buy' | 'sell', shares, 999), source_currency: 'SEK', source_price: cents / 100, fx_rate_to_usd: fx };
+  const expected = (side === 'buy' ? -1 : 1) * shares * (cents / 100) * fx;
+  return close(buildLedger([row], []).trades[0].cashUsd, expected) && close(transactionCashEffect(row), expected);
+});
+
+property('inferred deposits are positive, keep cash at or above zero, and are the least that does (7780f68)', [scenarioArb()], (s) => {
+  const ledger = buildLedger(s.rows, []);
+  const deposits = ledger.cash.filter((e) => e.inferred);
+  // Least total funding = the deepest end-of-day shortfall of the unfunded ledger.
+  let cash = 0, low = 0;
+  for (const date of [...new Set(ledger.trades.map((t) => t.date))].sort()) {
+    for (const t of ledger.trades) if (t.date === date) cash += t.cashUsd;
+    low = Math.min(low, cash);
+  }
+  return deposits.every((e) => e.amountUsd > 0) && close(deposits.reduce((sum, e) => sum + e.amountUsd, 0), -low, 1e-9, 1e-6)
+    && series(s, s.rows, []).minCashUsd > -1e-6;
+});
+
+property('while shares are held and nothing is owed, NAV stays positive however sparse the closes are (32fa310, 69e6978)', [scenarioArb()], (s) => {
+  const ledger = buildLedger(s.rows, []);
+  return series(s, s.rows, []).points.every((p) => {
+    const held = tradeShareBalances(ledger.trades.filter((t) => t.date <= p.date)).shares;
+    return Number.isFinite(p.navUsd) && ([...held.values()].every((q) => q < 1e-6) || p.navUsd > 0);
+  });
+});
+
+property('later trades, flows and closes never change earlier points (5a119a3)', [scenarioArb(), scenarioArb()], (past, future) => {
+  const funding = { id: 'open', cashflow_kind: 'broker_deposit', effective_date: dayStr(0), usd_amount: 1 };
+  const shift = (date: string) => dayStr((Date.parse(`${date}T00:00:00Z`) - BASE) / 86_400_000 + 400);
+  const base = series(past, past.rows, [funding, ...past.cashflows]).points;
+  const closes = new Map(TICKERS.map((tk) => [tk, new Map([
+    ...Object.entries(past.priceTable[tk] ?? {}),
+    ...Object.entries(future.priceTable[tk] ?? {}).map(([date, px]) => [shift(date), px] as const),
+  ])]));
+  const extended = buildLedgerSeries({ closes, ledger: buildLedger(
+    [...past.rows, ...future.rows.map((r) => ({ ...r, id: `f-${r.id}`, trade_date: shift(r.trade_date) }))],
+    [funding, ...past.cashflows, ...future.cashflows.map((c) => ({ ...c, id: `f-${c.id}`, effective_date: shift(c.effective_date!) }))],
+  ) }).points;
+  return base.every((p, i) => extended[i].date === p.date && extended[i].navUsd === p.navUsd && extended[i].cumulativeTwr === p.cumulativeTwr);
+});
+
+property('the offline curve ends on the New York date of its as-of instant (f420a25)', [fc.integer({ min: 0, max: 365 * 24 * 60 })], (minutes) => {
+  const asOf = new Date(BASE + 2 * 86_400_000 + minutes * 60_000);
+  const history = buildEquityHistory({ transactions: [tx(dayStr(0), 'AAA', 'buy', 1, 10)] as never, cashflows: [], prices: new Map([['SPY', new Map([[dayStr(0), 1]])]]), asOf });
+  const newYork = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(asOf);
+  return history.at(-1)!.date === newYork;
+});
+
+property('a deposit alone earns nothing on its own day (95274ea)', [scenarioArb(), fc.integer({ min: 1, max: 5_000_000 }), fc.integer({ min: 0, max: 364 })], (s, cents, day) => {
+  const funding = { id: 'open', cashflow_kind: 'broker_deposit', effective_date: dayStr(0), usd_amount: 1 };
+  const extra = { id: 'extra', cashflow_kind: 'broker_deposit', effective_date: dayStr(day), usd_amount: cents / 100 };
+  const before = new Map(series(s, s.rows, [funding, ...s.cashflows]).points.map((p) => [p.date, p.dailyPnlUsd]));
+  return series(s, s.rows, [funding, ...s.cashflows, extra]).points.every((p) => close(p.dailyPnlUsd, before.get(p.date) ?? 0, 1e-9, 1e-6));
+});
+
 describe('known open bugs');
 
 knownBug(
@@ -660,5 +730,19 @@ knownBug(
     return Math.abs(npv) < 1e-6;
   },
 );
+
+describe('future-dated rows');
+
+property('rows dated in the future change no holding or balance; a date already reached somewhere on Earth counts', [
+  fc.integer({ min: 0, max: 86_400 * 700 }).map((s) => new Date(Date.UTC(2026, 0, 1) + s * 1000)), fc.integer({ min: -3, max: 3 }), fc.integer({ min: 1, max: 1_000_000 }),
+], (now, offset, cents) => {
+  const day = (days: number) => new Date(now.getTime() + days * 86_400_000).toISOString().slice(0, 10);
+  const deposit = (date: string, amount: number) => ({ cashflow_kind: 'broker_deposit', effective_date: date, usd_amount: amount });
+  const flows = bookedCashflows([deposit(day(-500), 100), deposit(day(offset), cents / 100)], now);
+  const trades = bookedTrades([tx(day(offset), 'AAA', 'buy', 1, 1)], now);
+  const anywhere = ['Pacific/Kiritimati', 'Asia/Shanghai', 'America/New_York'].map((timeZone) => now.toLocaleDateString('en-CA', { timeZone }));
+  const counted = anywhere.some((today) => day(offset) <= today);
+  return trades.length === Number(counted) && close(ledgerCashBalance(buildLedger([], flows)), 100 + (counted ? cents / 100 : 0));
+});
 
 finish();

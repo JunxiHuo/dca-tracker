@@ -59,6 +59,12 @@ jobs:
       - name: Ledger property tests
         run: npm run test:properties:ledger
 
+      - name: Market and calendar property tests
+        run: npm run test:properties:market
+
+      - name: Database property tests
+        run: npm run test:properties:sql
+
       - name: Import adapters and properties
         run: npm run test:portfolio-import
 

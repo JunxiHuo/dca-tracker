@@ -30,13 +30,30 @@ export function property<Ts extends [unknown, ...unknown[]]>(
   name: string,
   arbitraries: { [K in keyof Ts]: fc.Arbitrary<Ts[K]> },
   predicate: (...args: Ts) => boolean | void,
+  /** Caps the runs of a slow check, for example one that opens a database session. */
+  maxRuns = Infinity,
 ): void {
   const result = fc.check(fc.property(...arbitraries, predicate), {
-    numRuns,
+    numRuns: Math.min(numRuns, maxRuns),
     seed,
     path: pathEnv,
     endOnFailure: false,
   });
+  report(name, result);
+}
+
+/** `property` for code that returns a promise. */
+export async function asyncProperty<Ts extends [unknown, ...unknown[]]>(
+  name: string,
+  arbitraries: { [K in keyof Ts]: fc.Arbitrary<Ts[K]> },
+  predicate: (...args: Ts) => Promise<boolean | void>,
+): Promise<void> {
+  report(name, await fc.check(fc.asyncProperty(...arbitraries, predicate), {
+    numRuns, seed, path: pathEnv, endOnFailure: false,
+  }));
+}
+
+function report<Ts>(name: string, result: fc.RunDetails<Ts>): void {
   if (result.failed) {
     failures += 1;
     console.error(`  ✗ ${name}`);
@@ -46,6 +63,28 @@ export function property<Ts extends [unknown, ...unknown[]]>(
     passed += 1;
     console.log(`  ✓ ${name} (${result.numRuns} runs)`);
   }
+}
+
+/**
+ * Checks every element of a finite domain. When the domain is all inputs the
+ * code can see, a pass is a proof by exhaustion rather than a sample.
+ */
+export function exhaustive<T>(name: string, domain: Iterable<T>, predicate: (input: T) => boolean): void {
+  let cases = 0;
+  for (const input of domain) {
+    cases += 1;
+    if (predicate(input)) continue;
+    failures += 1;
+    console.error(`  ✗ ${name}\n    counterexample: ${JSON.stringify(input)}`);
+    return;
+  }
+  if (cases === 0) {
+    failures += 1;
+    console.error(`  ✗ ${name}\n    empty domain`);
+    return;
+  }
+  passed += 1;
+  console.log(`  ✓ ${name} (all ${cases} cases)`);
 }
 
 /** A fixed-input check that must hold, for regressions that need no generator. */

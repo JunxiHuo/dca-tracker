@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { useQuotes } from '@/hooks/useQuotes';
 import { registerTrackedSymbols } from '@/lib/trackedSymbols';
 import { useTransactions, useSettings, useCashflows } from '@/hooks/usePortfolio';
-import { buildLedger, ledgerCashBalance } from '@/lib/calc/portfolioLedger';
+import { bookedCashflows, bookedTrades, buildLedger, ledgerCashBalance } from '@/lib/calc/portfolioLedger';
 import { toUsdQuotes, usdRatesByTicker } from '@/lib/usdQuotes';
 import { aggregatePositions, type Position } from '@/lib/calc/position';
 import type { Quote } from '@/lib/quote';
@@ -31,11 +31,12 @@ export interface PositionsModel {
 }
 
 export function usePositionsModel(): PositionsModel {
-  const { data: txns = [] } = useTransactions();
+  const { data: allTxns } = useTransactions();
   const { data: settings } = useSettings();
-  const { data: cashflows = [] } = useCashflows();
+  const { data: cashflows } = useCashflows();
+  const txns = useMemo(() => bookedTrades(allTxns ?? []), [allTxns]);
   // Same ledger cash as the overview: every cash event plus every trade.
-  const ledger = useMemo(() => buildLedger(txns, cashflows), [txns, cashflows]);
+  const ledger = useMemo(() => buildLedger(txns, bookedCashflows(cashflows ?? [])), [txns, cashflows]);
   const cash = useMemo(() => ledgerCashBalance(ledger), [ledger]);
 
   const selectedBenchmark = useMemo(() => getSelectedBenchmark(settings), [settings]);

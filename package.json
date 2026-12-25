@@ -36,9 +36,11 @@
     "content:day": "node scripts/generate-x-content-day.mjs",
     "content:analyze": "node scripts/analyze-x-analytics-csv.mjs",
     "test:stress": "node scripts/generate-30y-fixtures.mjs && node scripts/verify-30y-stress.mjs",
-    "test:properties": "npm run test:properties:ledger && npm run test:properties:import",
+    "test:properties": "npm run test:properties:ledger && npm run test:properties:import && npm run test:properties:market && npm run test:properties:sql",
     "test:properties:ledger": "node --experimental-strip-types scripts/properties/ledger.properties.ts",
-    "test:properties:import": "node --experimental-strip-types scripts/properties/import.properties.ts"
+    "test:properties:import": "node --experimental-strip-types scripts/properties/import.properties.ts",
+    "test:properties:market": "node --experimental-strip-types scripts/properties/market.properties.ts",
+    "test:properties:sql": "node --experimental-strip-types scripts/properties/sql.properties.ts"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.2",

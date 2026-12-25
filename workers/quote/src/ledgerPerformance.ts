@@ -16,6 +16,8 @@
 // the name. V1 stores fractions too, so the two methods stay comparable.
 
 import {
+  bookedCashflows,
+  bookedTrades,
   buildLedger,
   buildLedgerSeries,
   type LedgerCashflowRow,
@@ -100,7 +102,7 @@ export async function refreshLedgerPerformanceForUser(
     return { ...base, reason: 'no ledger rows' };
   }
 
-  const ledger = buildLedger(transactions, cashflows);
+  const ledger = buildLedger(bookedTrades(transactions), bookedCashflows(cashflows));
   const tickers = new Set(ledger.trades.map((trade) => trade.ticker));
   const earliest = [ledger.trades[0]?.date, ledger.cash[0]?.date].sort()[0];
   if (!earliest) return { ...base, reason: 'no dated ledger rows' };
