@@ -402,6 +402,15 @@
     text-underline-offset: 3px;
   }
 
+  .curve-draw {
+    animation: curve-draw 1400ms ease-in-out;
+  }
+
+  @keyframes curve-draw {
+    from { clip-path: inset(-4px 100% -4px -4px); }
+    to { clip-path: inset(-4px); }
+  }
+
   .workbench-tooltip {
     border: 1px solid hsl(var(--border));
     border-radius: 0.375rem;

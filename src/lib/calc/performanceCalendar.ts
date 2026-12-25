@@ -26,9 +26,6 @@ export function monthDateRange(month: string): { start: string; end: string; day
   };
 }
 
-/** Monday-to-Friday columns. US equities do not trade on weekends. */
-export const CALENDAR_COLUMNS = 5;
-
 /**
  * A month's weekdays span at most five Monday-first weeks: a sixth week only
  * appears when the month starts on a Saturday or Sunday, and then the first

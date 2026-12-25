@@ -12,6 +12,8 @@ import { addIsoDays, isNyseHoliday, isNyseTradingDay, isoDateInNewYork } from '.
 import { fetchAllRows, fetchHistoryPages, symbolsNeedingBackfill, type PriceMap } from '../../src/lib/priceBackfill.ts';
 import { getQuoteTimeLabel } from '../../src/lib/quoteStatus.ts';
 import { toUsdQuotes } from '../../src/lib/usdQuotes.ts';
+import { monotoneCurvePath, nearestPointIndex } from '../../src/lib/calc/curve.ts';
+import { isMissingRpc } from '../../src/lib/rpcErrors.ts';
 import { normalizeSymbol, normalizeSymbols } from '../../src/lib/symbols.ts';
 import { availableRanges, sliceByRange, type HistoryPoint } from '../../src/lib/calc/history.ts';
 import { buildMonthCalendar, CALENDAR_CELLS, dailyPnlFromHistory, monthDateRange, shiftMonth } from '../../src/lib/calc/performanceCalendar.ts';
@@ -347,5 +349,39 @@ knownBug('the month grid carries every point of daily P&L', 'performanceCalendar
   const shown = new Set(buildMonthCalendar('2026-12'));
   return [...dailyPnlFromHistory(history)].every(([date, pnl]) => !pnl || shown.has(date));
 });
+
+describe('curves and RPC fallback');
+
+const curveNumbers = (values: number[]) => monotoneCurvePath(values).slice(1).split('C').map((part) => part.split(',').map(Number));
+
+property('a curve passes through every point and never overshoots its two neighbours', [
+  fc.array(fc.double({ min: -1e7, max: 1e7, noNaN: true }), { minLength: 2, maxLength: 130 }),
+], (values) => {
+  const [start, ...segments] = curveNumbers(values);
+  const min = Math.min(...values);
+  const span = Math.max(...values) - min;
+  const y = values.map((v) => (span > 0 ? 100 - ((v - min) / span) * 100 : 50));
+  let from = start[1];
+  return segments.length === values.length - 1 && Math.abs(from - y[0]) < 0.01 && segments.every((s, i) => {
+    const [lo, hi] = [Math.min(from, s[5]) - 0.01, Math.max(from, s[5]) + 0.01];
+    from = s[5];
+    return s.every(Number.isFinite) && Math.abs(s[5] - y[i + 1]) < 0.01
+      && s[1] >= lo && s[1] <= hi && s[3] >= lo && s[3] <= hi;
+  });
+});
+
+property('the crosshair picks an existing point, the nearest one', [
+  fc.double({ min: -0.5, max: 1.5, noNaN: true }), fc.integer({ min: 2, max: 400 }),
+], (ratio, length) => {
+  const index = nearestPointIndex(ratio, length);
+  const target = Math.min(1, Math.max(0, ratio)) * (length - 1);
+  return Number.isInteger(index) && index >= 0 && index < length && Math.abs(index - target) <= 0.5 + 1e-9;
+});
+
+exhaustive('every reported form of an undeployed RPC triggers the fallback; a permission error does not (8600530)', [
+  [{ code: 'PGRST202' }, true], [{ code: '404' }, true], [{ status: 404 }, true], [{ message: 'Not Found' }, true],
+  [{ message: 'function public.f() does not exist' }, true], [{ message: 'Could not find the function public.f' }, true],
+  [{ code: '42501', message: 'permission denied for function f' }, false], [{ code: 'PGRST301', status: 401 }, false], [{}, false],
+] as const, ([error, expected]) => isMissingRpc(error) === expected);
 
 finish();

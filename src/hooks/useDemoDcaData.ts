@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
+import { isMissingRpc } from '@/lib/rpcErrors';
 import { fetchHistory, type HistorySeries } from '@/lib/quote';
 import { useAuth } from '@/hooks/useAuth';
 import { normalizeSymbol } from '@/lib/symbols';
@@ -10,10 +11,6 @@ const LEGACY_DEMO_NOTE = '[DCA_TEST_10Y_60_VOO]';
 const DEMO_TICKER = 'QQQ';
 const DEMO_MONTHLY_USD = 60;
 const DEMO_RATE = 7.2;
-
-function isMissingRpc(error: { code?: string; message?: string }) {
-  return error.code === 'PGRST202' || error.code === '404' || /function .* does not exist|could not find .* function/i.test(error.message ?? '');
-}
 
 /**
  * Seeds 10 years of monthly QQQ DCA test data so the performance chart can be

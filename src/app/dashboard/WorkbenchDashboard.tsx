@@ -12,7 +12,7 @@ import {
   WalletCards,
   type LucideIcon,
 } from '@/components/icons';
-import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from 'recharts';
+import { AreaCurve } from '@/components/AreaCurve';
 import { HoldingsList } from '@/components/HoldingsList';
 import { StatusBadge } from '@/components/StatusBadge';
 import { UnreconciledBadge } from '@/components/UnreconciledBadge';
@@ -241,44 +241,23 @@ export function WorkbenchDashboard({ model }: { model: DashboardModel }) {
         <h2 id="value-chart-title" className="sr-only">账户价值曲线</h2>
         {chartRows.length > 1 ? (
           <div className="h-56 min-w-0 sm:h-72" role="img" aria-label={`账户价值曲线，${dateRange}`}>
-            {/*
-              Recharts draws its own <svg> with an empty <title>/<desc>, which
-              Chrome exposes as a second, unnamed image inside this labelled
-              one — a screen reader reads the label and then just "image". The
-              wrapper above is the accessible presentation of the chart, so the
-              drawing itself is hidden. Found by the accessibility-tree audit.
-            */}
-            <div className="h-full w-full" aria-hidden="true">
-              <ResponsiveContainer width="100%" height="100%">
-                {/* dataMin/dataMax puts the extremes on the plot edges; the vertical
-                    margin keeps half of the stroke from being clipped by the svg. */}
-                <AreaChart data={chartRows} margin={{ top: 4, right: 0, bottom: 4, left: 0 }}>
-                  <defs>
-                    <linearGradient id="overview-value-fill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="hsl(var(--chart-2))" stopOpacity={0.28} />
-                      <stop offset="100%" stopColor="hsl(var(--chart-2))" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <YAxis hide domain={['dataMin', 'dataMax']} />
-                  <Tooltip
-                    cursor={{ stroke: 'hsl(var(--crosshair))', strokeDasharray: '3 3' }}
-                    content={({ active, payload }) => active && payload?.[0]?.payload ? (
-                      <div className="workbench-tooltip">
-                        <div className="text-muted-foreground">{payload[0].payload.date}</div>
-                        <div className="font-num mt-0.5 font-semibold">{usd.format(payload[0].payload.value)}</div>
-                      </div>
-                    ) : null}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="value"
-                    stroke="hsl(var(--chart-2))"
-                    strokeWidth={2}
-                    fill="url(#overview-value-fill)"
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
+            {/* The labelled wrapper above is the accessible presentation of the
+                chart, so the drawing itself is hidden. */}
+            <div className="relative h-full w-full" aria-hidden="true">
+              <AreaCurve
+                points={chartRows}
+                color="hsl(var(--chart-2))"
+                gradientId="overview-value-fill"
+                strokeWidth={2}
+                fillOpacity={0.28}
+                className="inset-x-0 inset-y-1"
+                tooltip={(point) => (
+                  <div className="workbench-tooltip">
+                    <div className="text-muted-foreground">{point.date}</div>
+                    <div className="font-num mt-0.5 font-semibold">{usd.format(point.value)}</div>
+                  </div>
+                )}
+              />
             </div>
           </div>
         ) : (

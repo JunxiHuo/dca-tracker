@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
+import { isMissingRpc } from '@/lib/rpcErrors';
 import { normalizeSymbol } from '@/lib/symbols';
 import { LOCAL_MODE } from '@/lib/localMode';
 import { SHARE_TOKEN } from '@/lib/shareSession';
@@ -13,15 +14,6 @@ import type {
 } from '@/lib/database.types';
 
 const REFRESH_MS_PRESERVE_WINDOW_MS = 30_000;
-
-function isMissingRpc(error: { code?: string; message?: string; status?: number }) {
-  return (
-    error.code === 'PGRST202' ||
-    error.code === '404' ||
-    (error as { status?: number }).status === 404 ||
-    /function .* does not exist|could not find .* function|Not Found/i.test(error.message ?? '')
-  );
-}
 
 export function usePerformanceCacheStatus(benchmark?: string) {
   const qc = useQueryClient();
