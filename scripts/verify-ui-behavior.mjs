@@ -165,6 +165,7 @@ const exposure = readFileSync(new URL('../src/app/exposure.tsx', import.meta.url
 assert.match(exposure, /刷新敞口/, 'exposure page has a manual refresh action');
 assert.match(exposure, /refreshEtfHoldings/, 'exposure refresh calls the authenticated Worker flow');
 assert.match(exposure, /部分刷新失败/, 'exposure page reports partial provider failures');
+assert.match(exposure, /if \(loading\) \{\s*return/, 'exposure shows no figures valued at cost while quotes load');
 
 const quoteWorker = readFileSync(new URL('../workers/quote/src/index.ts', import.meta.url), 'utf8');
 assert.match(quoteWorker, /\/api\/etf-holdings\/refresh/, 'quote Worker exposes the ETF refresh route');
