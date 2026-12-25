@@ -252,11 +252,17 @@ function parseDelimitedLine(line: string, delimiter: string): string[] {
 }
 
 function normalizeRows(rows: RawRow[]): EtfConstituentRow[] {
-  const byTicker = new Map<string, number>();
-  for (const row of rows) {
+  const holdings = rows.flatMap((row) => {
     const ticker = normalizeConstituentTicker(row.ticker);
-    const weight = parseWeight(row.weight);
-    if (!ticker || weight <= 0 || weight > 1) continue;
+    return ticker ? [{ ticker, weight: parseWeight(row.weight), bare: !String(row.weight).includes('%') }] : [];
+  });
+  // Bare numbers are fractions or percentage points for the whole file. Their
+  // total tells the two apart (about 1 or about 100); a single row cannot.
+  const bareTotal = holdings.reduce((sum, row) => sum + (row.bare ? row.weight : 0), 0);
+  const byTicker = new Map<string, number>();
+  for (const { ticker, weight: parsed, bare } of holdings) {
+    const weight = bare && bareTotal > 2 ? parsed / 100 : parsed;
+    if (weight <= 0 || weight > 1) continue;
     if (byTicker.has(ticker)) throw new Error(`duplicate_ticker_${ticker}`);
     byTicker.set(ticker, weight);
   }
@@ -269,12 +275,13 @@ export function normalizeConstituentTicker(input: string): string | null {
   return /^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(ticker) ? ticker : null;
 }
 
+/** A percent sign always means percentage points; a bare number is returned as written. */
 function parseWeight(value: string | number): number {
-  if (typeof value === 'number') return value > 1 ? value / 100 : value;
+  if (typeof value === 'number') return value;
   const cleaned = value.replace(/[%,$\s]/g, '');
   const parsed = Number(cleaned);
   if (!Number.isFinite(parsed)) return 0;
-  return value.includes('%') || parsed > 1 ? parsed / 100 : parsed;
+  return value.includes('%') ? parsed / 100 : parsed;
 }
 
 function extractAsOf(body: string): string {

@@ -1,4 +1,4 @@
-import { addIsoDays, isNyseHoliday } from './nyse-calendar.ts';
+import { addIsoDays, isNyseHoliday, nyseCloseMinutes } from './nyse-calendar.ts';
 
 /**
  * New York daylight-saving state and ET session windows shown in the viewer's
@@ -120,15 +120,17 @@ export function getUsMarketSession(now = new Date()): UsMarketSession {
       window: { startDate: date, start: 4 * 60, end: 9 * 60 + 30 },
     };
   }
-  if (minutes < 16 * 60) {
+  const close = nyseCloseMinutes(date);
+  if (minutes < close.regular) {
     return {
-      key: 'regular', label: '盘中', detail: '09:30-16:00 ET', isTrading: true, isRegular: true,
-      window: { startDate: date, start: 9 * 60 + 30, end: 16 * 60 },
+      key: 'regular', label: '盘中', detail: `09:30-${close.regular / 60}:00 ET`, isTrading: true, isRegular: true,
+      window: { startDate: date, start: 9 * 60 + 30, end: close.regular },
     };
   }
+  if (minutes >= close.late) return closed('提前收盘日休市');
   return {
-    key: 'after_hours', label: '盘后', detail: '16:00-20:00 ET', isTrading: true, isRegular: false,
-    window: { startDate: date, start: 16 * 60, end: 20 * 60 },
+    key: 'after_hours', label: '盘后', detail: `${close.regular / 60}:00-${close.late / 60}:00 ET`, isTrading: true, isRegular: false,
+    window: { startDate: date, start: close.regular, end: close.late },
   };
 }
 

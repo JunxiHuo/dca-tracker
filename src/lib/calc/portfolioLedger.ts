@@ -153,6 +153,26 @@ function cashflowDate(row: LedgerCashflowRow): string | null {
   return row.effective_date ?? row.usd_in_date ?? row.cny_out_date ?? null;
 }
 
+/**
+ * Today in the time zone furthest ahead (UTC+14). A trade entered in Beijing can
+ * carry a date New York has not reached, so only later dates are in the future.
+ */
+export function latestCalendarDate(now = new Date()): string {
+  return new Date(now.getTime() + 14 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/** Drop trades dated in the future: they are plans, not holdings. */
+export function bookedTrades<T extends { trade_date: string }>(rows: readonly T[], now?: Date): T[] {
+  const today = latestCalendarDate(now);
+  return rows.filter((row) => row.trade_date <= today);
+}
+
+/** Drop cash events dated in the future. Undated rows stay for `buildLedger` to handle. */
+export function bookedCashflows<T extends LedgerCashflowRow>(rows: readonly T[], now?: Date): T[] {
+  const today = latestCalendarDate(now);
+  return rows.filter((row) => (cashflowDate(row) ?? '') <= today);
+}
+
 /** A manual CNY->USD transfer carries a CNY amount; imported FX legs do not. */
 function isManualFxTransfer(row: LedgerCashflowRow): boolean {
   return row.cashflow_kind === 'fx_transfer' && num(row.cny_amount) !== null;

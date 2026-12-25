@@ -12,7 +12,7 @@ import { aggregatePositions, unrealizedPL } from '@/lib/calc/position';
 import { bucketGoalNav, QQQM_GOAL_UI_PATHS, simulateQqqmGoal } from '@/lib/calc/goalProbability';
 import { observedContributionPace } from '@/lib/calc/contributionPace';
 import { todayLocalIso } from '@/lib/format';
-import type { Ledger } from '@/lib/calc/portfolioLedger';
+import { bookedTrades, type Ledger } from '@/lib/calc/portfolioLedger';
 import type { Quote } from '@/lib/quote';
 import { toUsdQuotes, usdRatesByTicker } from '@/lib/usdQuotes';
 import { getSelectedBenchmark, getWatchlist } from '@/lib/settings';
@@ -34,7 +34,7 @@ export function useDashboardModel() {
   const cacheStatus = usePerformanceCacheStatus(selectedBenchmark);
 
   const watchlist = useMemo(() => getWatchlist(settings), [settings]);
-  const allPositions = useMemo(() => aggregatePositions(txns), [txns]);
+  const allPositions = useMemo(() => aggregatePositions(bookedTrades(txns)), [txns]);
   const positions = useMemo(
     () => allPositions.filter((p) => p.shares > 1e-9),
     [allPositions],

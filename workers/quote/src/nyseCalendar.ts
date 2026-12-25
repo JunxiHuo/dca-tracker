@@ -1,4 +1,4 @@
-import { addIsoDays, isNyseTradingDay } from '../../../src/lib/nyse-calendar.ts';
+import { addIsoDays, isNyseTradingDay, nyseCloseMinutes } from '../../../src/lib/nyse-calendar.ts';
 export { NYSE_HOLIDAYS, isNyseTradingDay } from '../../../src/lib/nyse-calendar.ts';
 
 const NEW_YORK_CLOCK = new Intl.DateTimeFormat('en-CA', {
@@ -32,7 +32,7 @@ export function lastCompletedNyseTradingDate(now = new Date()): string {
   const parts = newYorkParts(now);
   const today = `${parts.year}-${parts.month}-${parts.day}`;
   const minutes = Number(parts.hour) * 60 + Number(parts.minute);
-  if (isNyseTradingDay(today) && minutes >= 16 * 60) return today;
+  if (isNyseTradingDay(today) && minutes >= nyseCloseMinutes(today).regular) return today;
   return previousNyseTradingDay(today);
 }
 
@@ -49,8 +49,10 @@ export function usMarketSessionAt(now = new Date()): UsMarketSession {
   if (weekday === 6 || !isNyseTradingDay(today)) return 'closed';
   if (minutes < 4 * 60) return 'overnight';
   if (minutes < 9 * 60 + 30) return 'pre_market';
-  if (minutes < 16 * 60) return 'regular';
-  if (minutes < 20 * 60) return 'after_hours';
+  const close = nyseCloseMinutes(today);
+  if (minutes < close.regular) return 'regular';
+  if (minutes < close.late) return 'after_hours';
+  if (minutes < 20 * 60) return 'closed';
   return weekday === 5 ? 'closed' : 'overnight';
 }
 
@@ -58,7 +60,7 @@ const CLOSING_PRINT_GRACE_MS = 60_000;
 
 /**
  * Session a price was traded in. Closing prints are stamped at the bell
- * (16:00:00 and 20:00:00 ET), so they belong to the session that just ended.
+ * (16:00:00 and 20:00:00 ET, earlier on short days), so they belong to the session that just ended.
  */
 export function usMarketSessionForQuoteTime(at: Date): UsMarketSession {
   const earlier = usMarketSessionAt(new Date(at.getTime() - CLOSING_PRINT_GRACE_MS));

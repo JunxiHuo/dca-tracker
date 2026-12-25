@@ -3,6 +3,8 @@ import { useAccounts, useCashflows, usePortfolioHistory, useSettings, useTransac
 import { useDailyPrices, type PriceMap } from '@/hooks/useDailyPrices';
 import { aggregatePositions, type Position } from '@/lib/calc/position';
 import {
+  bookedCashflows,
+  bookedTrades,
   buildLedger,
   prepareLedgerSeries,
   summarizeLedger,
@@ -87,9 +89,9 @@ export function useLedger(options: Options = {}): LedgerModel {
   const benchmark = getSelectedBenchmark(settings.data);
   const shareCache = usePortfolioHistory(benchmark);
 
-  const txns = transactions.data;
-  const flows = cashflows.data;
-  const ledger = useMemo(() => buildLedger(txns ?? [], flows ?? []), [txns, flows]);
+  const txns = useMemo(() => bookedTrades(transactions.data ?? []), [transactions.data]);
+  const flows = useMemo(() => bookedCashflows(cashflows.data ?? []), [cashflows.data]);
+  const ledger = useMemo(() => buildLedger(txns, flows), [txns, flows]);
 
   // The normalized ledger is already chronological.
   const startDate = [ledger.trades[0]?.date, ledger.cash[0]?.date].sort()[0] ?? null;
@@ -160,7 +162,7 @@ export function useLedger(options: Options = {}): LedgerModel {
 
   const displayedShares = useMemo(() => {
     const map = new Map<string, number>();
-    for (const position of options.positions ?? aggregatePositions(txns ?? [])) map.set(position.ticker, position.shares);
+    for (const position of options.positions ?? aggregatePositions(txns)) map.set(position.ticker, position.shares);
     return map;
   }, [txns, options.positions]);
 

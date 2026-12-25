@@ -45,6 +45,7 @@ import {
   isoDateInNewYork,
   isNyseTradingDay,
   lastCompletedNyseTradingDate,
+  usMarketSessionAt,
   usMarketSessionForQuoteTime,
 } from './nyseCalendar.js';
 import {
@@ -765,30 +766,7 @@ function quoteAgeMs(quote: QuoteOut, now: Date): number {
 }
 
 function isUsMarketDataActive(now = new Date()): boolean {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/New_York',
-    hour12: false,
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(now);
-  const byType = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  const weekday = byType.weekday ?? '';
-  const rawHour = Number(byType.hour ?? '0');
-  const hour = rawHour === 24 ? 0 : rawHour;
-  const minute = Number(byType.minute ?? '0');
-  const date = `${byType.year}-${byType.month}-${byType.day}`;
-  const minutes = hour * 60 + minute;
-  const isWeekend = weekday === 'Sat' || weekday === 'Sun';
-  const isHoliday = !isNyseTradingDay(date);
-  const isSundayNight = weekday === 'Sun' && minutes >= 20 * 60;
-  const isOvernightMorning = !isWeekend && !isHoliday && minutes < 4 * 60;
-  const isWeeknight = !isWeekend && !isHoliday && weekday !== 'Fri' && minutes >= 20 * 60;
-  const isExtendedOrRegular = !isWeekend && !isHoliday && minutes >= 4 * 60 && minutes < 20 * 60;
-  return isSundayNight || isOvernightMorning || isWeeknight || isExtendedOrRegular;
+  return usMarketSessionAt(now) !== 'closed';
 }
 
 async function upsertSnapshots(env: Env, quotes: QuoteOut[]): Promise<void> {
