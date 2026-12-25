@@ -27,3 +27,22 @@ the earlier definitions: `shared_portfolio` (0041), `_check_sell_shares`
 (0018), `_current_price_universe`, `tracked_symbol_coverage`, `add_tracked_symbol` and the
 `tracked_symbols` read policy, and the cache refresh functions. The migrations
 change no table data.
+
+## Production
+
+- Migrations 0063-0066 were run in the Supabase SQL editor on 2026-12-25, in
+  one transaction, before the code was pushed. Fingerprints of all 12 function
+  definitions match a scratch database built from the repository. Leading
+  spaces were stripped on entry, so stored bodies are unindented.
+- `b72a33f` is on `origin/master` (pull request 3, CI green). Cloudflare Pages
+  and Workers Builds both succeeded; the site serves `index-B_AzfIgi.js`.
+- All eight routes return 200, `/login` renders, `/health` and the quote route
+  answer, and an unauthenticated performance refresh returns 401.
+- Signed in, the overview, performance, exposure and health pages show the same
+  figures as the 2026-12-05 deployment. The report share matches the ledger's
+  weights, cash and time-weighted return.
+- Found, both older than this release and fixed afterwards (migration 0067 and
+  `src/app/exposure.tsx`): the share's per-holding
+  return averages every buy and ignores fees, so it differs slightly from the
+  overview; the exposure page values holdings at cost, without saying so, until
+  quotes load.

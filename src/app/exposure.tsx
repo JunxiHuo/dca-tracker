@@ -48,7 +48,7 @@ function sourceLabel(via: string): string {
 }
 
 export function ExposurePage() {
-  const { lookThrough, asOf, sources, isFallback, isEmpty, model } = useExposure();
+  const { lookThrough, asOf, sources, isFallback, loading, isEmpty, model } = useExposure();
   const queryClient = useQueryClient();
   const refresh = useMutation({
     mutationFn: refreshEtfHoldings,
@@ -127,6 +127,15 @@ export function ExposurePage() {
           description="先录入买入交易,这里会把每个 ETF 拆成底层股票,显示 NVDA 等单票的真实敞口。"
           action={READ_ONLY_SHARE ? undefined : <Button asChild size="sm"><Link to="/transactions"><Plus className="h-3.5 w-3.5" /> 添加交易</Link></Button>}
         />
+      </div>
+    );
+  }
+
+  // Without quotes the holdings are valued at cost, so no figure is shown yet.
+  if (loading) {
+    return (
+      <div className="workbench-page">
+        <p role="status" className="py-6 text-sm text-muted-foreground">正在读取行情与成分表…</p>
       </div>
     );
   }

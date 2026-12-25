@@ -9,6 +9,7 @@ import { describe, example, fc, finish, property } from './harness.ts';
 import { startScratchPostgres } from './scratchPostgres.ts';
 import { addIsoDays, isNyseTradingDay } from '../../src/lib/nyse-calendar.ts';
 import { buildLedger, ledgerCashBalance, tradeShareBalances, type LedgerCashflowRow, type LedgerTransactionRow } from '../../src/lib/calc/portfolioLedger.ts';
+import { aggregatePositions, type TxnRow } from '../../src/lib/calc/position.ts';
 import { usdRatesByTicker } from '../../src/lib/usdQuotes.ts';
 
 const db = startScratchPostgres();
@@ -275,7 +276,7 @@ const flowsArb = fc.oneof(
   fc.array(flowArb.filter((f) => !f.kind.startsWith('broker')), { maxLength: 4 }),
   fc.array(flowArb.filter((f) => ['dividend', 'fee'].includes(f.kind)), { maxLength: 3 }),
 );
-property('a public share shows the weights and cash of the app ledger, in any currency and funding basis (0063)', [
+property('a public share shows the weights, returns and cash of the app ledger, in any currency and funding basis (0063, 0067)', [
   tradesArb, flowsArb, fc.array(fc.record({ fx: fc.integer({ min: 50, max: 150 }), fee: fc.integer({ min: 0, max: 500 }), settled: fc.boolean() }), { minLength: 12, maxLength: 12 }),
   fc.integer({ min: 100, max: 50_000 }), fc.integer({ min: 100, max: 50_000 }),
 ], (raw, flows, extras, quoteA, quoteB) => {
@@ -311,10 +312,12 @@ property('a public share shows the weights and cash of the app ledger, in any cu
     .map(([ticker, shares]) => [ticker, shares * (ticker === 'AAA' ? quoteA : quoteB) / 100 * (rates.get(ticker) ?? 1)] as const)
     .filter(([, value]) => value > 1e-9);
   const market = values.reduce((sum, [, value]) => sum + value, 0);
+  const costs = new Map(aggregatePositions(rows as TxnRow[]).map((p) => [p.ticker, p.shares * p.avgCost]));
   const cash = Math.max(0, ledgerCashBalance(ledger));
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
   return share.positions.length === values.length
     && values.every(([ticker, value]) => near(share.positions.find((p: any) => p.ticker === ticker).weight_pct, value / market))
+    && values.every(([ticker, value]) => near(share.positions.find((p: any) => p.ticker === ticker).return_pct / (value / costs.get(ticker)!), 1 - costs.get(ticker)! / value))
     && near(share.cash_weight_pct, market + cash > 0.005 ? cash / (market + cash) : share.cash_weight_pct);
 }, 100);
 
