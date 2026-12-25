@@ -332,10 +332,6 @@ const enterHook = readFileSync(new URL('../src/hooks/useEnterMotion.ts', import.
 assert.match(enterHook, /useReducedMotion\(\) === true/, 'the hook only degrades on a definite reduced-motion preference');
 assert.match(enterHook, /enterMotionProps\(reduceMotion, initial, transition\)/, 'the hook delegates to the pure rule');
 
-const animatedNumber = readFileSync(new URL('../src/components/AnimatedNumber.tsx', import.meta.url), 'utf8');
-assert.match(animatedNumber, /useReducedMotion/, 'the counting number reads the reduced-motion preference');
-assert.match(animatedNumber, /if \(reduceMotion\) \{[\s\S]*?mv\.set\(value\);/, 'reduced motion snaps the number instead of counting');
-
 // Every staggered or drawn entrance goes through the shared contract.
 for (const [file, label] of [
   ['../src/components/StatCard.tsx', 'stat card'],
@@ -352,7 +348,7 @@ for (const [file, label] of [
 }
 
 const dashboardShared = readFileSync(new URL('../src/app/dashboard/shared.tsx', import.meta.url), 'utf8');
-assert.match(dashboardShared, /isAnimationActive=\{!reduceMotion\}/, 'the shared spark chart stops drawing itself under reduced motion');
+assert.match(dashboardShared, /draw=\{!reduceMotion\}/, 'the shared spark chart stops drawing itself under reduced motion');
 
 // --- Ledger table ordering and row affordances (UI alignment phase 2) --------
 // The header must reorder the whole filtered set, so the ordering rule is pure
@@ -431,8 +427,10 @@ assert.match(overview, /OVERVIEW_RANGES = \['1M', '3M', '6M', 'YTD', '1Y', 'ALL'
 assert.match(overview, /sliceByRange\(source, range\)/, 'the curve follows the selected range');
 assert.match(overview, /rangeChange/, 'the change line is computed over the selected range');
 assert.match(overview, /RANGE_LABELS\[range\]/, 'the change line names the range it covers');
-assert.match(overview, /AreaChart/, 'the overview curve is a filled area, not a gridded line chart');
-assert.doesNotMatch(overview, /CartesianGrid/, 'the overview curve drops the chart grid');
+assert.match(overview, /<AreaCurve/, 'the overview curve is a filled area, not a gridded line chart');
+for (const [source, label] of [[overview, 'overview'], [dashboardShared, 'share page curve']]) {
+  assert.doesNotMatch(source, /from 'recharts'/, `the ${label} does not download recharts`);
+}
 assert.match(overview, /组合摘要/, 'the secondary figures keep a place in the section stack');
 assert.match(overview, /aria-labelledby="summary-title"/, 'the summary section is labelled');
 

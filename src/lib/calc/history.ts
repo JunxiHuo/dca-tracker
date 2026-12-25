@@ -237,12 +237,6 @@ export function inferTradeFundingFlows(transactions: TransactionRow[]): Map<stri
   return out;
 }
 
-export function totalTradeFunding(transactions: TransactionRow[]): number {
-  let total = 0;
-  for (const amount of inferTradeFundingFlows(transactions).values()) total += amount;
-  return total;
-}
-
 /** Slice the history to the requested range, anchored on the last point. */
 export type RangeKey = '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
 

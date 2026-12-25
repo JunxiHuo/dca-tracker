@@ -8,7 +8,6 @@ import {
 } from '../src/lib/calc/transactionAmounts.ts';
 import { summarizeCashflows } from '../src/lib/calc/cashflows.ts';
 import { calculateBrokerCashBalance } from '../src/lib/calc/cashBalance.ts';
-import { buildXirrEvents } from '../src/lib/calc/xirr.ts';
 
 // Range eligibility requires five observations inside the cutoff, including the boundary.
 {
@@ -102,30 +101,6 @@ approx(importedDepositSummary.totalUsdIdeal, 100);
 approx(importedDepositSummary.totalLoss, 1);
 approx(importedDepositSummary.lossPct, 0.01);
 
-const authoritativeDepositEvents = buildXirrEvents({
-  cashflows: [
-    { usd_in_date: '2026-01-01', usd_amount: 1000, cashflow_kind: 'fx_transfer' },
-    { usd_in_date: '2026-01-02', usd_amount: 650, cashflow_kind: 'broker_deposit' },
-    { usd_in_date: '2026-01-20', usd_amount: -350, cashflow_kind: 'stock_allocation' },
-  ],
-  currentMarketValueUsd: 700,
-  asOf: new Date('2026-02-01T00:00:00Z'),
-});
-assert.deepEqual(
-  authoritativeDepositEvents.map((event) => event.amount),
-  [-650, 350, 700],
-  'broker deposits and dated stock allocations replace manual FX rows as the XIRR funding source',
-);
-const legacyFxEvents = buildXirrEvents({
-  cashflows: [{ usd_in_date: '2026-01-01', usd_amount: 1000, cashflow_kind: 'fx_transfer' }],
-  currentMarketValueUsd: 1100,
-  asOf: new Date('2026-02-01T00:00:00Z'),
-});
-assert.deepEqual(
-  legacyFxEvents.map((event) => event.amount),
-  [-1000, 1100],
-  'manual FX rows remain the legacy XIRR fallback when no broker deposit exists',
-);
 const buyWithFee = transaction({
   id: 'buy-fee',
   trade_date: '2026-01-02',

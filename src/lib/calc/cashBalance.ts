@@ -4,10 +4,6 @@ export interface BrokerCashEventAmount {
   usd_amount: number | string | null;
 }
 
-export interface LedgerCashEventAmount {
-  usd_amount: number | string | null;
-}
-
 /** Cash in the retained ETF sleeve after imported cash events and ETF trades. */
 export function calculateBrokerCashBalance(
   cashEvents: BrokerCashEventAmount[],

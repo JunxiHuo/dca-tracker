@@ -122,15 +122,6 @@ export async function fetchCurrentExchangeRate(): Promise<number | null> {
   return quote?.price ?? quote?.displayPrice ?? quote?.regularPrice ?? null;
 }
 
-export async function fetchChart(symbol: string, range = '1y', interval = '1d') {
-  if (!WORKER_BASE) return null;
-  const includePrePost = range === '1d' || interval.endsWith('m');
-  const url = `${WORKER_BASE}/api/chart?symbol=${encodeURIComponent(normalizeSymbol(symbol))}&range=${range}&interval=${interval}&prepost=${includePrePost ? '1' : '0'}`;
-  const r = await rateLimited('chart', () => fetch(url), API_LIMIT_CONFIG);
-  if (!r.ok) throw new Error(`chart http ${r.status}`);
-  return r.json();
-}
-
 export async function searchSymbols(query: string): Promise<SymbolSearchResult[]> {
   if (!WORKER_BASE) return [];
   const q = query.trim();
@@ -204,11 +195,6 @@ function serializeDateMap(input?: Record<string, string | null | undefined>): st
       return normalized && date ? [`${normalized}:${date}`] : [];
     })
     .join(',');
-}
-
-/** Heuristic: is the US market currently open (regular hours)? Uses ET (NYC) wall-clock. */
-export function isUsMarketOpen(now = new Date()): boolean {
-  return getUsMarketSession(now).isRegular;
 }
 
 export function isUsMarketDataActive(now = new Date()): boolean {

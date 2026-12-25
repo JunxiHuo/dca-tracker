@@ -24,6 +24,7 @@ import { Kicker } from '@/components/Kicker';
 import { EquitySpark } from '@/app/dashboard/shared';
 import { useEnterMotion } from '@/hooks/useEnterMotion';
 import { supabase } from '@/lib/supabase';
+import { isMissingRpc } from '@/lib/rpcErrors';
 import { pct, signedPct, changeColor } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { availableRanges, sliceByRange, type HistoryPoint, type RangeKey } from '@/lib/calc/history';
@@ -843,8 +844,4 @@ function annualizeReturn(cumulativeReturn: number, startDate: string | undefined
   const years = (end - start) / (365.25 * 24 * 60 * 60 * 1000);
   if (!Number.isFinite(years) || years <= 0) return null;
   return Math.pow(1 + cumulativeReturn, 1 / years) - 1;
-}
-
-function isMissingRpc(error: { code?: string; message?: string }) {
-  return error.code === 'PGRST202' || /function .* does not exist|could not find .* function/i.test(error.message ?? '');
 }

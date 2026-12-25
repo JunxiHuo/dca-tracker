@@ -815,13 +815,6 @@ export function schwabIdentity(input: {
   ].join('|');
 }
 
-export function schwabImportKey(
-  input: Parameters<typeof schwabIdentity>[0],
-  duplicateOrdinal: number,
-): string {
-  return `${schwabIdentity(input)}|${duplicateOrdinal}`;
-}
-
 export function schwabDepositIdentity(input: {
   deposit_date: string;
   source_action: string;
@@ -836,13 +829,6 @@ export function schwabDepositIdentity(input: {
   ].join('|');
 }
 
-export function schwabDepositImportKey(
-  input: Parameters<typeof schwabDepositIdentity>[0],
-  duplicateOrdinal: number,
-): string {
-  return `${schwabDepositIdentity(input)}|${duplicateOrdinal}`;
-}
-
 export function schwabStockAllocationIdentity(input: {
   allocation_date: string;
   source_description?: string | null;
@@ -854,13 +840,6 @@ export function schwabStockAllocationIdentity(input: {
     (input.source_description ?? '').trim(),
     Number(input.amount).toFixed(CASH_DECIMAL_PLACES),
   ].join('|');
-}
-
-export function schwabStockAllocationImportKey(
-  input: Parameters<typeof schwabStockAllocationIdentity>[0],
-  duplicateOrdinal: number,
-): string {
-  return `${schwabStockAllocationIdentity(input)}|${duplicateOrdinal}`;
 }
 
 export function isSchwabDepositAction(action: string): boolean {

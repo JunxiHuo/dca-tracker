@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { calculateBrokerCashBalance } from '../src/lib/calc/cashBalance.ts';
-import { totalTradeFunding } from '../src/lib/calc/history.ts';
+import { inferTradeFundingFlows } from '../src/lib/calc/history.ts';
 import {
   buildSchwabDepositImportDiff,
   buildSchwabImportDiff,
@@ -422,7 +422,7 @@ const inferredFundingRows = [
   syntheticTransaction('funding-1', '2026-07-01', 'VOO', 10, 100),
   syntheticTransaction('funding-2', '2026-07-02', 'QQQ', 1, 477),
 ];
-assert.equal(totalTradeFunding(inferredFundingRows), 1477);
+assert.deepEqual([...inferTradeFundingFlows(inferredFundingRows)], [['2026-07-01', 1000], ['2026-07-02', 477]]);
 
 const migration = readFileSync(
   new URL('../supabase/migrations/0043_schwab_transaction_import.sql', import.meta.url),

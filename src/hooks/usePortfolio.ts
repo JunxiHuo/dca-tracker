@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
+import { isMissingRpc } from '@/lib/rpcErrors';
 import type { Database, PerformanceHistory, PortfolioHistory, SharedHistory } from '@/lib/database.types';
 import { normalizeSymbol } from '@/lib/symbols';
 import { LOCAL_MODE } from '@/lib/localMode';
@@ -186,10 +187,6 @@ function normalizeHistory(history: PerformanceHistory | PortfolioHistory | Share
       };
     }),
   };
-}
-
-function isMissingRpc(error: { code?: string; message?: string; status?: number }) {
-  return error.code === 'PGRST202' || error.code === '404' || /function .* does not exist|could not find .* function/i.test(error.message ?? '');
 }
 
 export function useExchangeLoss() {
