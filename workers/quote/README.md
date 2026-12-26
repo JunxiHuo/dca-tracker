@@ -73,7 +73,7 @@ VITE_QUOTE_WORKER_URL=https://dca-quote.your-account.workers.dev
     "cache": "miss"
   }
   ```
-- `GET /api/history?symbols=QQQ,SPY&range=10y` — 需要登录（`Authorization: Bearer <Supabase access token>`），否则返回 401。返回 `close` 和 `adjustedClose`，并写入 Supabase `daily_prices.close / adjusted_close`。`trade_date` 始终按 `America/New_York` 交易日保存。
+- `GET /api/history?symbols=QQQ,SPY&range=10y` — 需要登录（`Authorization: Bearer <Supabase access token>`），否则返回 401。返回 `close` 和 `adjustedClose`，并写入 Supabase `daily_prices.close / adjusted_close`。`trade_date` 始终按 `America/New_York` 交易日保存。嘉信只提供拆股调整后的收盘价，`adjustedClose` 用 Yahoo 的复权比例换算。Yahoo 不可用时，每日同步只写最近 5 个交易日，保留已存的复权价。
 
 定时任务在 UTC 22:15 收盘后同步价格，并在 UTC 12:15 再重试一次。若历史 candle 尚未发布，会先按收盘后 quote 写入 `is_provisional = true` 的日线；后续同步拿到正式 candle 后自动 reconcile。每次同步后都会调用 `refresh_due_performance_caches` 小批量刷新 dirty 的业绩曲线缓存。
 - `GET /health` — 健康检查。

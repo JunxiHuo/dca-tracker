@@ -1,5 +1,5 @@
-import { addIsoDays, isNyseTradingDay, nyseCloseMinutes } from '../../../src/lib/nyse-calendar.ts';
-export { NYSE_HOLIDAYS, isNyseTradingDay } from '../../../src/lib/nyse-calendar.ts';
+import { addIsoDays, isNyseTradingDay, isoDateInNewYork, nyseCloseMinutes } from '../../../src/lib/nyse-calendar.ts';
+export { NYSE_HOLIDAYS, isNyseTradingDay, isoDateInNewYork } from '../../../src/lib/nyse-calendar.ts';
 
 const NEW_YORK_CLOCK = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/New_York',
@@ -10,11 +10,6 @@ const NEW_YORK_CLOCK = new Intl.DateTimeFormat('en-CA', {
   minute: '2-digit',
   hourCycle: 'h23',
 });
-
-export function isoDateInNewYork(d: Date): string {
-  const parts = newYorkParts(d);
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
 
 export function previousNyseTradingDay(iso: string): string {
   for (let daysBack = 1; daysBack <= 14; daysBack++) {

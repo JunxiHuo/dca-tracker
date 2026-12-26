@@ -97,6 +97,8 @@ export interface HistoryPoint {
 export interface HistorySeries {
   ticker: string;
   points: HistoryPoint[];
+  /** Adjusted closes could not be fetched and repeat the ordinary close. */
+  unadjusted?: boolean;
   source?: QuoteSource;
   fallback?: boolean;
   providerLabel?: string;

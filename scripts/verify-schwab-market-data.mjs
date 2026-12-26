@@ -671,8 +671,8 @@ try {
     assert.equal(partialUpserts[0].p_rows.length, 2, 'only missing provider rows are upserted');
     assert.equal(partialSnapshotUpserts.length, 1, 'closed-market history refresh updates quote_snapshots');
     assert.equal(partialSnapshotUpserts[0][0].ticker, 'VOO', 'history snapshot keeps the symbol');
-    assert.equal(partialSnapshotUpserts[0][0].price, 501.5, 'history snapshot uses latest adjusted close');
-    assert.equal(partialSnapshotUpserts[0][0].prev_close, 500.5, 'history snapshot carries previous close');
+    assert.equal(partialSnapshotUpserts[0][0].price, 502, 'history snapshot uses the latest ordinary close');
+    assert.equal(partialSnapshotUpserts[0][0].prev_close, 501, 'history snapshot carries previous close');
     assert.equal(partialSnapshotUpserts[0][0].source, 'yahoo', 'history snapshot preserves provider source');
   } finally {
     globalThis.fetch = originalFetch;
@@ -951,6 +951,61 @@ try {
   const quotaQuote = await quoteWith({ get: async () => null, put: async () => { throw new Error('KV put() limit exceeded for the day.'); } });
   assert.equal(quotaQuote.status, 200, 'a failed cache write does not fail the quote');
   assert.equal(quotaQuote.body.quotes[0].price, 502, 'the fetched quote is still returned');
+
+  // Schwab closes take the dividend adjustment from Yahoo.
+  const day = (iso) => Date.parse(`${iso}T06:00:00Z`);
+  const schwabDays = ['2026-05-26', '2026-05-27', '2026-05-28', '2026-05-29', '2026-06-01', '2026-06-02', '2026-06-03'];
+  const syncWithYahoo = async (yahooHistory) => {
+    const writes = [];
+    let yahooUrl = null;
+    globalThis.fetch = async (url, init = {}) => {
+      const target = String(url);
+      if (target.endsWith('/v1/oauth/token')) return jsonResponse({ access_token: 'adjusted-access', expires_in: 1800 });
+      if (target.includes('/rpc/active_monitor_universe')) return jsonResponse([{ symbol: 'SPY' }]);
+      if (target.includes('/marketdata/v1/pricehistory')) {
+        return jsonResponse({ symbol: 'SPY', candles: schwabDays.map((iso, index) => ({ close: 200 + index, datetime: day(iso) })) });
+      }
+      if (target.includes('/v8/finance/chart/SPY') && target.includes('interval=1d')) {
+        yahooUrl = new URL(target);
+        return yahooHistory();
+      }
+      if (target.includes('/rpc/upsert_daily_prices')) writes.push(...JSON.parse(init.body).p_rows.filter((row) => !row.is_provisional));
+      return jsonResponse([]);
+    };
+    try {
+      mod.resetSchwabClientForTests();
+      const pending = [];
+      await workerMod.default.scheduled(
+        { cron: '10 4 * * *' },
+        { ...env, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role', QUOTE_CACHE: { get: async () => null, put: async () => {} } },
+        { waitUntil: (promise) => pending.push(promise) },
+      );
+      await Promise.all(pending);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    return { writes, yahooUrl };
+  };
+  // A dividend goes ex on 06-02: earlier closes are scaled by 0.99. Yahoo lacks 05-28.
+  const yahooDays = schwabDays.filter((iso) => iso !== '2026-05-28');
+  const adjusted = await syncWithYahoo(() => jsonResponse({ chart: { result: [{
+    timestamp: yahooDays.map((iso) => Date.parse(`${iso}T13:30:00Z`) / 1000),
+    indicators: {
+      quote: [{ close: yahooDays.map(() => 100) }],
+      adjclose: [{ adjclose: yahooDays.map((iso) => (iso < '2026-06-02' ? 99 : 100)) }],
+    },
+  }] } }));
+  assert.deepEqual(adjusted.writes.map((row) => row.close), [200, 201, 202, 203, 204, 205, 206], 'closes stay the ones Schwab reported');
+  assert.deepEqual(
+    adjusted.writes.map((row) => row.adjusted_close),
+    [200 * 0.99, 201 * 0.99, 202 * 0.99, 203 * 0.99, 204 * 0.99, 205, 206],
+    'closes before a dividend are adjusted, also on a date Yahoo lacks',
+  );
+  assert.equal(Number(adjusted.yahooUrl.searchParams.get('period1')), Date.parse('2026-05-26T00:00:00Z') / 1000, 'the adjustment covers the whole Schwab range');
+  for (const failure of [() => new Response('Too Many Requests', { status: 429 }), () => jsonResponse({ chart: { result: [] } })]) {
+    const { writes } = await syncWithYahoo(failure);
+    assert.deepEqual(writes.map((row) => row.trade_date), schwabDays.slice(-5), 'without Yahoo only the last days are written, so stored adjusted closes survive');
+  }
 
   const anonymousEnv = {
     MARKET_DATA_PROVIDER: 'yahoo',

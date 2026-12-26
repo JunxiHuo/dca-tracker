@@ -376,7 +376,9 @@ async function runDailyPriceSync(env: Env): Promise<void> {
         console.warn(`[cron] no points for ${ticker}`);
         outcomes.push({ symbol: ticker, status: 'missing' });
       } else {
-        fetched.push(series);
+        // Without adjusted closes, write only the last days, so that the
+        // adjusted history already stored is kept.
+        fetched.push(series.unadjusted ? { ...series, points: series.points.slice(-5) } : series);
       }
     } catch (err) {
       console.error(`[cron] failed ${ticker}:`, err);
@@ -1199,7 +1201,7 @@ async function fetchHistoryFromProvider(env: Env, symbol: string, range: string,
         false,
         'schwab',
       );
-      if (series.points.length > 0) return series;
+      if (series.points.length > 0) return await withYahooAdjustedCloses(series);
       console.warn('[history] Schwab returned no points for ' + normalizeSymbol(symbol) + ', falling back to Yahoo');
     } catch (err) {
       console.warn(
@@ -1210,6 +1212,33 @@ async function fetchHistoryFromProvider(env: Env, symbol: string, range: string,
     return fetchYahooHistory(symbol, range, params, true, env.QUOTE_CACHE);
   }
   return fetchYahooHistory(symbol, range, params, false, env.QUOTE_CACHE);
+}
+
+/**
+ * Schwab closes are split-adjusted but not dividend-adjusted, and the
+ * benchmark's total return is read from the adjusted close. Yahoo's ratio of
+ * adjusted to ordinary close is applied to Schwab's close. Every ratio is
+ * relative to today, so a new dividend changes all earlier ones.
+ */
+async function withYahooAdjustedCloses(series: HistorySeries): Promise<HistorySeries> {
+  const dates = series.points.map((point) => point.date).sort();
+  try {
+    const yahoo = await fetchYahooHistoryDirect(series.ticker, 'max', new URLSearchParams({
+      startDate: dates[0], endDate: dates[dates.length - 1],
+    }));
+    if (yahoo.points.length === 0) throw new Error('no points');
+    const ratios = new Map(yahoo.points.map((point) => [point.date, point.adjustedClose! / point.close]));
+    // A date Yahoo lacks takes the ratio of the next one.
+    let ratio = 1;
+    const points = [...series.points].sort((a, b) => b.date.localeCompare(a.date)).map((point) => {
+      ratio = ratios.get(point.date) ?? ratio;
+      return { ...point, adjustedClose: point.close * ratio };
+    });
+    return { ...series, points: points.reverse() };
+  } catch (err) {
+    console.warn('[history] adjusted closes unavailable for ' + series.ticker + ':', errorMessage(err));
+    return { ...series, unadjusted: true };
+  }
 }
 
 async function fetchYahooHistory(
@@ -1365,8 +1394,8 @@ function historySeriesToSnapshot(series: HistorySeries, env: Env, now = new Date
   const latest = ordered.at(-1);
   if (!latest) return [];
   const previous = ordered.length > 1 ? ordered[ordered.length - 2] : null;
-  const price = latest.adjustedClose ?? latest.close;
-  const prevClose = previous ? previous.adjustedClose ?? previous.close : null;
+  const price = latest.close;
+  const prevClose = previous ? previous.close : null;
   const change = prevClose != null ? price - prevClose : null;
   const changePct = ratio(change, prevClose);
   const fetchedAt = now.toISOString();
@@ -1432,8 +1461,8 @@ export async function upsertProvisionalDailyPrices(env: Env, tradingDate: string
 }
 
 async function upsertDailyPriceRows(env: Env, rows: Array<Record<string, unknown>>): Promise<void> {
-  // Supabase RPC batch upsert. PostgREST limits payload, so chunk if >1000 rows.
-  const CHUNK = 1000;
+  // Ten years of closes are about 2,500 rows, and each chunk costs a subrequest.
+  const CHUNK = 5000;
   for (let i = 0; i < rows.length; i += CHUNK) {
     const slice = rows.slice(i, i + CHUNK);
     const r = await fetch(`${env.SUPABASE_URL!}/rest/v1/rpc/upsert_daily_prices`, {

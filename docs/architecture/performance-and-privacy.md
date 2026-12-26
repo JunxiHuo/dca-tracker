@@ -1,6 +1,6 @@
 # Performance and Privacy Architecture
 
-[The unified ledger](../decisions/2026-09-25-unified-portfolio-ledger.md) distinguishes investor flows from internal income and expenses. The browser uses the ledger for private figures. The quote Worker imports the same engine to write the `ledger_twr_v2` share series. Ordinary closes value positions. Adjusted benchmark closes serve as the total-return proxy. The engine and cache both represent return fields as fractions.
+[The unified ledger](../decisions/2026-09-25-unified-portfolio-ledger.md) distinguishes investor flows from internal income and expenses. The browser uses the ledger for private figures. The quote Worker imports the same engine to write the `ledger_twr_v2` share series. Ordinary closes value positions. Adjusted benchmark closes serve as the total-return proxy; for Schwab prices the adjustment ratio comes from Yahoo. The engine and cache both represent return fields as fractions.
 
 Method selection is owner configuration. The share read is cache-only. Its sanitized output stays independent of the writer's ability to enforce the key allowlist. Missing V2 data is reported as such so it cannot be mistaken for the legacy V1 series. [Cache writer decision](../decisions/2026-08-24-ledger-twr-v2-cache-writer.md).
 
