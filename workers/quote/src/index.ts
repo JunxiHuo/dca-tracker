@@ -5,16 +5,12 @@
  * GET /api/market/quotes?symbols=VOO,QQQM,SMH
  *   → { quotes: [{ ticker, price, prevClose, change, changePct, marketState }] }
  *
- * GET /api/chart?symbol=VOO&range=1y&interval=1d&prepost=0
- *   → Yahoo v8/chart payload (passthrough)
- *
  * GET /api/search?q=VOO
  *   → { results: [{ symbol, name, exchange, type }] }
  *
  * GET /api/history?symbols=VOO,QQQM,SMH,SPY&range=5y
- * GET /api/market/price-history?symbol=VOO
  *   -> { series: [{ ticker, points: [{date, close, adjustedClose}] }] }
- *      and upserts daily_prices
+ *      and upserts daily_prices; signed-in users only
  *
  * CRON `10 4 * * *`, `10 5 * * *`, `15 12 * * *`, `15 22 * * *` (UTC) —
  * backfills closes, writes quote-based provisional prices when historical
@@ -80,7 +76,6 @@ export interface Env {
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
 
 const QUOTE_TTL = 60;        // 1 min; front-end only polls while an app tab is open
-const CHART_TTL = 60 * 60;   // 1 h
 const HISTORY_TTL = 60 * 60; // 1 h (per symbol+range bucket)
 const SEARCH_TTL = 60 * 60 * 24;
 const HISTORY_MAX_PROVIDER_FETCHES_PER_INVOCATION = 10;
@@ -142,9 +137,6 @@ export default {
       if (url.pathname === '/api/market/quotes') {
         return withCors(await handleQuote(url, env, ctx), corsHeaders);
       }
-      if (url.pathname === '/api/market/price-history') {
-        return withCors(await handlePriceHistory(url, env), corsHeaders);
-      }
       if (url.pathname === '/api/schwab/oauth/url') {
         return withCors(await requireSchwabOwner(req, env) ?? await handleSchwabAuthorizeUrl(env), corsHeaders);
       }
@@ -157,14 +149,11 @@ export default {
       if (url.pathname === '/api/schwab/sync') {
         return withCors(await requireSchwabOwner(req, env) ?? json({ status: await readSchwabSyncStatus(env) }), corsHeaders);
       }
-      if (url.pathname === '/api/chart') {
-        return withCors(await handleChart(url, env), corsHeaders);
-      }
       if (url.pathname === '/api/search') {
         return withCors(await handleSearch(url, env), corsHeaders);
       }
       if (url.pathname === '/api/history') {
-        return withCors(await handleHistory(url, env, ctx), corsHeaders);
+        return withCors(await handleHistory(req, url, env, ctx), corsHeaders);
       }
       if (url.pathname === '/api/ledger-performance/refresh') {
         if (req.method !== 'POST') return withCors(json({ error: 'method_not_allowed' }, 405), corsHeaders);
@@ -376,21 +365,33 @@ function safeEtfRefreshError(error: unknown): string {
 async function runDailyPriceSync(env: Env): Promise<void> {
   const tickers = await collectCronTickers(env);
   console.log(`[cron] daily price sync for ${tickers.length} tickers: ${tickers.join(',')}`);
+  // Prices and statuses are written in bulk: the Workers Free plan allows 50
+  // external subrequests per invocation, and the ledger refresh runs after this.
+  const fetched: HistorySeries[] = [];
+  const outcomes: BackfillOutcome[] = [];
   for (const ticker of tickers) {
     try {
       const series = await fetchHistoryFromProvider(env, ticker, '5d');
       if (series.points.length === 0) {
         console.warn(`[cron] no points for ${ticker}`);
-        await updateTrackedSymbolBackfill(env, ticker, 'missing');
-        continue;
+        outcomes.push({ symbol: ticker, status: 'missing' });
+      } else {
+        fetched.push(series);
       }
-      await upsertDailyPrices(env, series.ticker, series.points, historySourceForDailyPrices(env, series));
-      console.log(`[cron] upserted ${series.points.length} rows for ${ticker}`);
     } catch (err) {
       console.error(`[cron] failed ${ticker}:`, err);
-      await updateTrackedSymbolBackfill(env, ticker, backfillFailureStatus(err), errorMessage(err));
+      outcomes.push(backfillFailure(ticker, err));
     }
   }
+  try {
+    await upsertDailyPriceSeriesBulk(env, fetched);
+    console.log(`[cron] upserted closes for ${fetched.length} tickers`);
+    outcomes.push(...fetched.map(seriesOutcome));
+  } catch (err) {
+    console.error('[cron] daily price upsert failed:', err);
+    outcomes.push(...fetched.map((series) => backfillFailure(series.ticker, err)));
+  }
+  await recordBackfillOutcomes(env, outcomes);
   try {
     const tradingDate = lastCompletedNyseTradingDate();
     const quotes = await fetchQuotesFromProvider(env, tickers);
@@ -453,11 +454,14 @@ async function handleQuote(url: URL, env: Env, ctx: ExecutionContext): Promise<R
   if (symbols.length === 0) {
     return json({ error: 'missing_symbols' }, 400);
   }
-  if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
-    ctx.waitUntil(registerTrackedSymbols(env, symbols, 'quote').catch((e) => console.warn('[quote] symbol registration failed:', e)));
-  }
 
   const provider = marketDataProviderFromEnv(env);
+  const cacheKey = `quote:${provider}:${symbols.join(',')}`;
+  const cached = await env.QUOTE_CACHE.get(cacheKey, 'json');
+  if (cached) {
+    return json({ quotes: cached, cache: 'hit' });
+  }
+
   const snapshots = hasSupabase(env)
     ? await readQuoteSnapshots(env, symbols).catch((e) => {
       console.warn('[quote] quote_snapshots read failed:', sanitizeForLog(e));
@@ -466,12 +470,6 @@ async function handleQuote(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     : [];
   if (snapshotsCoverClosedMarket(symbols, snapshots)) {
     return json({ quotes: orderQuotes(symbols, snapshots), cache: 'snapshot' });
-  }
-
-  const cacheKey = `quote:${provider}:${symbols.join(',')}`;
-  const cached = await env.QUOTE_CACHE.get(cacheKey, 'json');
-  if (cached) {
-    return json({ quotes: cached, cache: 'hit' });
   }
 
   const refreshSymbols = symbolsNeedingQuoteRefresh(symbols, snapshots);
@@ -492,11 +490,12 @@ async function handleQuote(url: URL, env: Env, ctx: ExecutionContext): Promise<R
   const quotes = mergeQuotes(symbols, snapshots, providerQuotes);
 
   if (quotes.length > 0) {
-    await env.QUOTE_CACHE.put(cacheKey, JSON.stringify(quotes), { expirationTtl: QUOTE_TTL });
+    await cachePut(env, cacheKey, quotes, QUOTE_TTL);
     // Fire-and-forget snapshot to Supabase so anonymous /share/[token] pages
     // can compute return_pct without needing direct Yahoo access.
     if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY && providerQuotes.length > 0) {
-      ctx.waitUntil(syncQuoteSideEffects(env, providerQuotes).catch((e) => console.warn('[quote] side-effect sync failed:', e)));
+      const known = new Set(snapshots.map((quote) => quote.ticker));
+      ctx.waitUntil(syncQuoteSideEffects(env, providerQuotes, known).catch((e) => console.warn('[quote] side-effect sync failed:', e)));
     }
   }
 
@@ -822,9 +821,17 @@ async function upsertSnapshots(env: Env, quotes: QuoteOut[]): Promise<void> {
   }
 }
 
-async function syncQuoteSideEffects(env: Env, quotes: QuoteOut[]): Promise<void> {
-  await upsertSnapshots(env, quotes);
-  const rows = await upsertProvisionalDailyPrices(env, provisionalTradingDateForQuotes(), quotes);
+/**
+ * Quotes are public, so a request must not add symbols to the database: only
+ * symbols with a snapshot or in the registry, which users fill, are stored.
+ */
+async function syncQuoteSideEffects(env: Env, quotes: QuoteOut[], known: Set<string>): Promise<void> {
+  const unknown = quotes.map((quote) => quote.ticker).filter((ticker) => !known.has(ticker));
+  const tracked = new Set([...known, ...await readTrackedSymbols(env, unknown)]);
+  const stored = quotes.filter((quote) => tracked.has(quote.ticker));
+  if (stored.length === 0) return;
+  await upsertSnapshots(env, stored);
+  const rows = await upsertProvisionalDailyPrices(env, provisionalTradingDateForQuotes(), stored);
   if (rows > 0) await refreshDuePerformanceCaches(env);
 }
 
@@ -833,35 +840,10 @@ function provisionalTradingDateForQuotes(now = new Date()): string {
   return isNyseTradingDay(today) ? today : lastCompletedNyseTradingDate(now);
 }
 
-async function handleChart(url: URL, env: Env): Promise<Response> {
-  const symbol = normalizeSymbol(url.searchParams.get('symbol') ?? '');
-  const range = url.searchParams.get('range') ?? '1y';
-  const interval = url.searchParams.get('interval') ?? '1d';
-  const prepost = url.searchParams.get('prepost') === '1' || url.searchParams.get('includePrePost') === 'true';
-  if (!symbol) return json({ error: 'missing_symbol' }, 400);
-
-  const cacheKey = 'chart:' + symbol + ':' + range + ':' + interval + ':' + (prepost ? 'prepost' : 'regular');
-  const cached = await env.QUOTE_CACHE.get(cacheKey, 'json');
-  if (cached) return json({ ...cached, cache: 'hit' });
-
-  const chartUrl = (ticker: string) => 'https://query1.finance.yahoo.com/v8/finance/chart/'
-    + encodeURIComponent(ticker)
-    + '?range=' + encodeURIComponent(range)
-    + '&interval=' + encodeURIComponent(interval)
-    + '&includePrePost=' + (prepost ? 'true' : 'false')
-    + '&events=div%2Csplit';
-  let response = await fetch(chartUrl(symbol), { headers: { 'User-Agent': UA, Accept: 'application/json' } });
-  if (!response.ok) {
-    const yahooSymbol = await resolveYahooExchangeSymbol(symbol, env.QUOTE_CACHE);
-    if (yahooSymbol && yahooSymbol !== symbol) {
-      response = await fetch(chartUrl(yahooSymbol), { headers: { 'User-Agent': UA, Accept: 'application/json' } });
-    }
-  }
-  if (!response.ok) return json({ error: 'upstream_error', status: response.status }, 502);
-  const data = (await response.json()) as unknown;
-
-  await env.QUOTE_CACHE.put(cacheKey, JSON.stringify(data), { expirationTtl: CHART_TTL });
-  return json(data);
+/** A cache write that fails, e.g. on KV's daily quota, must not fail the response. */
+async function cachePut(env: Env, key: string, value: unknown, expirationTtl: number): Promise<void> {
+  await env.QUOTE_CACHE.put(key, JSON.stringify(value), { expirationTtl })
+    .catch((err) => console.warn('[cache] write failed:', sanitizeForLog(err instanceof Error ? err.message : String(err))));
 }
 
 async function handleSearch(url: URL, env: Env): Promise<Response> {
@@ -883,11 +865,13 @@ async function handleSearch(url: URL, env: Env): Promise<Response> {
     }))
     .filter((row) => row.symbol)
     .slice(0, 8);
-  await env.QUOTE_CACHE.put(cacheKey, JSON.stringify(results), { expirationTtl: SEARCH_TTL });
+  await cachePut(env, cacheKey, results, SEARCH_TTL);
   return json({ results, cache: 'miss' });
 }
 
-async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function handleHistory(req: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  // This endpoint registers symbols and stores prices under the service role.
+  if (hasSupabase(env) && !await signedInUserId(req, env)) return json({ error: 'unauthorized' }, 401);
   const allSymbols = parseSymbolsParam(url.searchParams.get('symbols'), HISTORY_MAX_REQUESTED_SYMBOLS);
   const range = url.searchParams.get('range') ?? '5y';
   const persist = url.searchParams.get('persist') ?? '';
@@ -915,7 +899,8 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
     }, 500);
   }
   if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
-    await registerTrackedSymbols(env, symbols, 'history');
+    await registerTrackedSymbols(env, symbols, 'history')
+      .catch((err) => console.warn('[history] symbol registration failed:', errorMessage(err)));
   }
 
   const startDates = parseSymbolDateMap(url.searchParams.get('startDates'));
@@ -933,7 +918,7 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
         readDailyPriceMissingRanges(env, bounds, calendarSymbol),
       ]);
       if (missingRanges.length === 0) {
-        await Promise.all(dbSeries.map((item) => updateTrackedSymbolFromSeries(env, item)));
+        await recordBackfillOutcomes(env, dbSeries.map(seriesOutcome));
         return json({
           series: orderHistorySeries(symbols, dbSeries),
           cache: 'database',
@@ -953,8 +938,8 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
 
       const refreshed = await readDailyPriceSeries(env, bounds);
       const ordered = orderHistorySeries(symbols, refreshed);
-      await Promise.all(ordered.map((item) => updateTrackedSymbolFromSeries(env, item)));
-      await env.QUOTE_CACHE.put(cacheKey, JSON.stringify(ordered), { expirationTtl: HISTORY_TTL });
+      await recordBackfillOutcomes(env, ordered.map(seriesOutcome));
+      await cachePut(env, cacheKey, ordered, HISTORY_TTL);
       return json({
         series: ordered,
         cache: 'database-refresh',
@@ -975,7 +960,7 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
     try {
       await upsertDailyPriceSeriesBulk(env, cached.filter((s) => s.points.length > 0));
       await upsertHistorySnapshotsWhenClosed(env, cached);
-      await Promise.all(cached.map((s) => updateTrackedSymbolFromSeries(env, s)));
+      await recordBackfillOutcomes(env, cached.map(seriesOutcome));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return json({ error: 'daily_prices_upsert_failed', message: msg }, 500);
@@ -996,18 +981,14 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
     });
     series.push(item);
   }
-  if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
-    await Promise.all(series.map((item) => {
-      const failure = failures.get(item.ticker);
-      return failure
-        ? updateTrackedSymbolBackfill(env, item.ticker, backfillFailureStatus(failure), errorMessage(failure))
-        : updateTrackedSymbolFromSeries(env, item);
-    }));
-  }
+  await recordBackfillOutcomes(env, series.map((item) => {
+    const failure = failures.get(item.ticker);
+    return failure ? backfillFailure(item.ticker, failure) : seriesOutcome(item);
+  }));
 
   const successful = series.filter((s) => s.points.length > 0);
   if (successful.length > 0) {
-    await env.QUOTE_CACHE.put(cacheKey, JSON.stringify(series), { expirationTtl: HISTORY_TTL });
+    await cachePut(env, cacheKey, series, HISTORY_TTL);
     if (persist === 'sync') {
       try {
         await upsertDailyPriceSeriesBulk(env, successful);
@@ -1028,18 +1009,6 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
   }
 
   return json({ series, cache: 'miss', progress, hasMore: nextCursor < allSymbols.length, nextCursor: nextCursor < allSymbols.length ? String(nextCursor) : null });
-}
-
-async function handlePriceHistory(url: URL, env: Env): Promise<Response> {
-  const symbol = normalizeSymbol(url.searchParams.get('symbol') ?? '');
-  if (!symbol) return json({ error: 'missing_symbol' }, 400);
-  const range = url.searchParams.get('range') ?? '10y';
-  const cacheKey = `price-history:${marketDataProviderFromEnv(env)}:${symbol}:${url.searchParams.toString() || range}`;
-  const cached = await env.QUOTE_CACHE.get(cacheKey, 'json') as unknown;
-  if (isHistorySeries(cached)) return json({ series: cached, cache: 'hit' });
-  const series = await fetchHistoryFromProvider(env, symbol, range, url.searchParams);
-  await env.QUOTE_CACHE.put(cacheKey, JSON.stringify(series), { expirationTtl: HISTORY_TTL * 6 });
-  return json({ series, cache: 'miss' });
 }
 
 async function handleSchwabAuthorizeUrl(env: Env): Promise<Response> {
@@ -1367,28 +1336,7 @@ export function historySourceForDailyPrices(env: Env, series: Pick<HistorySeries
   return series.source ?? dailyPriceSourceFromEnv(env);
 }
 
-export async function upsertDailyPrices(
-  env: Env,
-  ticker: string,
-  points: HistoryPoint[],
-  source: ReturnType<typeof marketDataProviderFromEnv> = dailyPriceSourceFromEnv(env),
-): Promise<void> {
-  if (points.length === 0) return;
-  const rows = points.map((p) => ({
-    ticker,
-    trade_date: p.date,
-    close: p.close,
-    adjusted_close: p.adjustedClose ?? p.close,
-    source,
-    as_of_timestamp: p.asOfTimestamp ?? new Date().toISOString(),
-    is_provisional: false,
-    updated_at: new Date().toISOString(),
-  }));
-  await upsertDailyPriceRows(env, rows);
-  await updateTrackedSymbolBackfill(env, ticker, 'ok', null, firstPointDate(points));
-}
-
-async function upsertDailyPriceSeriesBulk(env: Env, series: HistorySeries[]): Promise<void> {
+export async function upsertDailyPriceSeriesBulk(env: Env, series: HistorySeries[]): Promise<void> {
   const updatedAt = new Date().toISOString();
   const rows = series.flatMap((item) => item.points.map((p) => ({
     ticker: item.ticker,
@@ -1517,6 +1465,16 @@ function userSupabaseHeaders(env: Env, authorization: string): Record<string, st
   };
 }
 
+async function readTrackedSymbols(env: Env, symbols: string[]): Promise<string[]> {
+  if (symbols.length === 0) return [];
+  const inFilter = `in.(${symbols.map(encodePostgrestInValue).join(',')})`;
+  const r = await fetch(`${env.SUPABASE_URL!}/rest/v1/tracked_symbols?select=symbol&symbol=${encodeURIComponent(inFilter)}`, {
+    headers: supabaseHeaders(env),
+  });
+  if (!r.ok) throw new Error(`tracked_symbols read ${r.status}: ${await r.text()}`);
+  return ((await r.json()) as Array<{ symbol: string }>).map((row) => normalizeSymbol(row.symbol));
+}
+
 async function registerTrackedSymbols(env: Env, symbols: string[], source: string): Promise<void> {
   const rows = parseSymbolsParam(symbols.join(','), 1000).map((symbol) => ({ symbol, source }));
   if (rows.length === 0) return;
@@ -1531,55 +1489,43 @@ async function registerTrackedSymbols(env: Env, symbols: string[], source: strin
   if (!r.ok) throw new Error(`tracked_symbols upsert ${r.status}: ${await r.text()}`);
 }
 
-async function updateTrackedSymbolFromSeries(env: Env, series: HistorySeries): Promise<void> {
-  await updateTrackedSymbolBackfill(
-    env,
-    series.ticker,
-    series.points.length > 0 ? 'ok' : 'missing',
-    null,
-    firstPointDate(series.points),
-  );
+interface BackfillOutcome {
+  symbol: string;
+  status: 'ok' | 'missing' | 'unsupported' | 'failed';
+  error?: string;
 }
 
-async function updateTrackedSymbolBackfill(
-  env: Env,
-  symbol: string,
-  status: 'pending' | 'ok' | 'missing' | 'unsupported' | 'failed',
-  error: string | null = null,
-  firstTradeDate: string | null = null,
-): Promise<void> {
-  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return;
-  const payload: Record<string, unknown> = {
-    backfill_status: status,
-    backfill_error: error,
-    last_backfill_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  };
-  if (firstTradeDate) {
-    const register = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/add_tracked_symbol`, {
-      method: 'POST',
-      headers: supabaseHeaders(env),
+function seriesOutcome(series: HistorySeries): BackfillOutcome {
+  return { symbol: series.ticker, status: series.points.length > 0 ? 'ok' : 'missing' };
+}
+
+function backfillFailure(symbol: string, error: unknown): BackfillOutcome {
+  return { symbol, status: backfillFailureStatus(error), error: errorMessage(error) };
+}
+
+/** One request per distinct outcome. This is bookkeeping, so a failure only warns. */
+async function recordBackfillOutcomes(env: Env, outcomes: BackfillOutcome[]): Promise<void> {
+  if (!hasSupabase(env)) return;
+  const groups = new Map<string, BackfillOutcome[]>();
+  for (const outcome of outcomes) {
+    const key = `${outcome.status}|${outcome.error ?? ''}`;
+    groups.set(key, [...(groups.get(key) ?? []), outcome]);
+  }
+  const now = new Date().toISOString();
+  await Promise.all([...groups.values()].map(async (group) => {
+    const inFilter = `in.(${group.map((outcome) => encodePostgrestInValue(normalizeSymbol(outcome.symbol))).join(',')})`;
+    const r = await fetch(`${env.SUPABASE_URL!}/rest/v1/tracked_symbols?symbol=${encodeURIComponent(inFilter)}`, {
+      method: 'PATCH',
+      headers: { ...supabaseHeaders(env), Prefer: 'return=minimal' },
       body: JSON.stringify({
-        p_symbol: normalizeSymbol(symbol),
-        p_source: 'history',
-        p_first_trade_date: firstTradeDate,
+        backfill_status: group[0].status,
+        backfill_error: group[0].error ?? null,
+        last_backfill_at: now,
+        updated_at: now,
       }),
     });
-    if (!register.ok) throw new Error(`add_tracked_symbol rpc ${register.status}: ${await register.text()}`);
-  }
-  const r = await fetch(`${env.SUPABASE_URL}/rest/v1/tracked_symbols?symbol=eq.${encodeURIComponent(normalizeSymbol(symbol))}`, {
-    method: 'PATCH',
-    headers: {
-      ...supabaseHeaders(env),
-      Prefer: 'return=minimal',
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!r.ok) throw new Error(`tracked_symbols patch ${r.status}: ${await r.text()}`);
-}
-
-function firstPointDate(points: HistoryPoint[]): string | null {
-  return points.reduce<string | null>((first, point) => !first || point.date < first ? point.date : first, null);
+    if (!r.ok) throw new Error(`tracked_symbols patch ${r.status}: ${await r.text()}`);
+  })).catch((err) => console.warn('[backfill] status not recorded:', errorMessage(err)));
 }
 
 function clampInt(raw: string | null, fallback: number, max: number): number {
@@ -1864,7 +1810,6 @@ function buildCors(req: Request, env: Env): Record<string, string> {
 /** Allow exact match OR wildcard `*` segments. Examples:
  *    "https://dca-tracker.pages.dev" → exact only
  *    "https://*.dca-tracker.pages.dev" → matches any subdomain (CF Pages preview deploys)
- *    "https://*.pages.dev" → matches every Pages site (broader; use sparingly)
  */
 function isOriginAllowed(origin: string, allowed: string[]): boolean {
   if (!origin) return false;

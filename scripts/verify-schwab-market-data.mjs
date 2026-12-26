@@ -248,6 +248,9 @@ try {
     'Schwab daily candle is labeled with its America/New_York trading date',
   );
 
+  const SIGNED_IN = { headers: { Authorization: 'Bearer user-token' } };
+  const signedInUser = () => jsonResponse({ id: '00000000-0000-4000-8000-000000000001' });
+
   const upsertBodies = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
@@ -255,15 +258,13 @@ try {
     return new Response('', { status: 200 });
   };
   try {
-    await workerMod.upsertDailyPrices(
+    await workerMod.upsertDailyPriceSeriesBulk(
       { ...env, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role' },
-      'VOO',
-      [{ date: '2026-05-28', close: 500, adjustedClose: 499 }],
+      [{ ticker: 'VOO', points: [{ date: '2026-05-28', close: 500, adjustedClose: 499 }] }],
     );
-    await workerMod.upsertDailyPrices(
+    await workerMod.upsertDailyPriceSeriesBulk(
       { ...env, MARKET_DATA_PROVIDER: 'yahoo', SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role' },
-      'VOO',
-      [{ date: '2026-05-28', close: 500, adjustedClose: 499 }],
+      [{ ticker: 'VOO', points: [{ date: '2026-05-28', close: 500, adjustedClose: 499 }] }],
     );
   } finally {
     globalThis.fetch = originalFetch;
@@ -412,25 +413,17 @@ try {
     assert.ok(foreignYahooCalls.some((target) => target.includes('/v1/finance/search?q=SIVE')), 'foreign fallback resolves the Yahoo listing with search');
 
     const historyResponse = await workerMod.default.fetch(
-      new Request('https://worker.test/api/market/price-history?symbol=SIVE&range=1y'),
+      new Request('https://worker.test/api/history?symbols=SIVE&range=1y'),
       { ...env, ALLOWED_ORIGINS: '*', QUOTE_CACHE: { get: async () => null, put: async () => {} } },
       { waitUntil: () => {} },
     );
     const historyBody = await historyResponse.json();
     assert.equal(historyResponse.status, 200, 'missing Schwab foreign history falls back successfully');
-    assert.equal(historyBody.series.ticker, 'SIVE', 'foreign history keeps the application ticker');
-    assert.equal(historyBody.series.points.length, 1, 'Yahoo exchange-qualified alias supplies foreign history');
-    assert.equal(historyBody.series.source, 'yahoo', 'foreign history reports Yahoo provenance');
-    assert.equal(historyBody.series.fallback, true, 'foreign history is marked as provider fallback');
-    assert.equal(historyBody.series.providerLabel, 'yahoo-v8:SIVE.ST', 'foreign history exposes the Yahoo listing in metadata');
-    const chartResponse = await workerMod.default.fetch(
-      new Request('https://worker.test/api/chart?symbol=SIVE&range=1y&interval=1d'),
-      { ...env, ALLOWED_ORIGINS: '*', QUOTE_CACHE: { get: async () => null, put: async () => {} } },
-      { waitUntil: () => {} },
-    );
-    const chartBody = await chartResponse.json();
-    assert.equal(chartResponse.status, 200, 'missing Yahoo chart symbol falls back successfully');
-    assert.equal(chartBody.chart.result[0].indicators.quote[0].close[0], 27.26, 'Yahoo exchange-qualified alias supplies the chart');
+    assert.equal(historyBody.series[0].ticker, 'SIVE', 'foreign history keeps the application ticker');
+    assert.equal(historyBody.series[0].points.length, 1, 'Yahoo exchange-qualified alias supplies foreign history');
+    assert.equal(historyBody.series[0].source, 'yahoo', 'foreign history reports Yahoo provenance');
+    assert.equal(historyBody.series[0].fallback, true, 'foreign history is marked as provider fallback');
+    assert.equal(historyBody.series[0].providerLabel, 'yahoo-v8:SIVE.ST', 'foreign history exposes the Yahoo listing in metadata');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -516,18 +509,14 @@ try {
       fallbackUpsertBodies.push(JSON.parse(String(init.body)));
       return new Response('', { status: 200 });
     }
-    if (
-      target.includes('/rest/v1/tracked_symbols')
-      || target.includes('/rest/v1/rpc/add_tracked_symbol')
-    ) {
-      return new Response('', { status: 200 });
-    }
+    if (target.includes('/auth/v1/user')) return signedInUser();
+    if (target.includes('/rest/v1/tracked_symbols')) return new Response('', { status: 200 });
     throw new Error(`unexpected fallback fetch ${target}`);
   };
   try {
     mod.resetSchwabClientForTests();
     const response = await workerMod.default.fetch(
-      new Request('https://worker.test/api/history?symbols=VOO,SPY&range=1y&persist=sync'),
+      new Request('https://worker.test/api/history?symbols=VOO,SPY&range=1y&persist=sync', SIGNED_IN),
       {
         ...env,
         ALLOWED_ORIGINS: '*',
@@ -560,12 +549,8 @@ try {
   let dbReadCalls = 0;
   globalThis.fetch = async (url) => {
     const target = String(url);
-    if (
-      target.includes('/rest/v1/tracked_symbols')
-      || target.includes('/rest/v1/rpc/add_tracked_symbol')
-    ) {
-      return new Response('', { status: 200 });
-    }
+    if (target.includes('/auth/v1/user')) return signedInUser();
+    if (target.includes('/rest/v1/tracked_symbols')) return new Response('', { status: 200 });
     if (target.includes('/rest/v1/rpc/daily_price_readthrough')) {
       dbReadCalls += 1;
       return jsonResponse([
@@ -584,7 +569,7 @@ try {
   };
   try {
     const response = await workerMod.default.fetch(
-      new Request('https://worker.test/api/history?symbols=VOO&startDate=2026-06-01&endDate=2026-06-02&persist=sync'),
+      new Request('https://worker.test/api/history?symbols=VOO&startDate=2026-06-01&endDate=2026-06-02&persist=sync', SIGNED_IN),
       {
         MARKET_DATA_PROVIDER: 'yahoo',
         ALLOWED_ORIGINS: '*',
@@ -620,12 +605,8 @@ try {
   };
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url);
-    if (
-      target.includes('/rest/v1/tracked_symbols')
-      || target.includes('/rest/v1/rpc/add_tracked_symbol')
-    ) {
-      return new Response('', { status: 200 });
-    }
+    if (target.includes('/auth/v1/user')) return signedInUser();
+    if (target.includes('/rest/v1/tracked_symbols')) return new Response('', { status: 200 });
     if (target.includes('/rest/v1/rpc/daily_price_readthrough')) {
       partialReadCalls += 1;
       return partialReadCalls === 1
@@ -670,7 +651,7 @@ try {
   };
   try {
     const response = await workerMod.default.fetch(
-      new Request('https://worker.test/api/history?symbols=VOO&startDate=2026-06-01&endDate=2026-06-03&persist=sync'),
+      new Request('https://worker.test/api/history?symbols=VOO&startDate=2026-06-01&endDate=2026-06-03&persist=sync', SIGNED_IN),
       {
         MARKET_DATA_PROVIDER: 'yahoo',
         ALLOWED_ORIGINS: '*',
@@ -893,6 +874,160 @@ try {
     globalThis.fetch = originalFetch;
     globalThis.Date = RealDate;
   }
+
+  // The Workers Free plan allows 50 external subrequests per invocation.
+  const cronCalls = [];
+  const cronTickers = Array.from({ length: 20 }, (_, index) => `T${index}`);
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url);
+    cronCalls.push({ target, method: init.method ?? 'GET', body: init.body });
+    if (target.includes('/rpc/active_monitor_universe')) return jsonResponse(cronTickers.map((symbol) => ({ symbol })));
+    if (target.includes('/rest/v1/tracked_symbols')) return new Response('down', { status: 500 });
+    if (target.includes('/v8/finance/chart/T0?') && target.includes('range=5d')) return new Response('', { status: 500 });
+    if (target.includes('/v8/finance/chart/')) {
+      return jsonResponse({ chart: { result: [{ timestamp: [1780344000], indicators: { quote: [{ close: [10] }] } }] } });
+    }
+    if (target.includes('/v7/finance/quote')) {
+      return jsonResponse({ quoteResponse: { result: cronTickers.map((symbol) => ({ symbol, regularMarketPrice: 10 })) } });
+    }
+    return jsonResponse([]);
+  };
+  const quietConsole = { log: console.log, warn: console.warn, error: console.error };
+  try {
+    Object.assign(console, { log() {}, warn() {}, error() {} });
+    const pending = [];
+    await workerMod.default.scheduled(
+      { cron: '10 4 * * *' },
+      {
+        MARKET_DATA_PROVIDER: 'yahoo',
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'service-role',
+        QUOTE_CACHE: { get: async () => null, put: async () => {} },
+      },
+      { waitUntil: (promise) => pending.push(promise) },
+    );
+    await Promise.all(pending);
+  } finally {
+    Object.assign(console, quietConsole);
+    globalThis.fetch = originalFetch;
+  }
+  const cronPriceWrites = cronCalls.filter((call) => call.target.includes('/rpc/upsert_daily_prices'));
+  assert.equal(cronPriceWrites.length, 1, 'cron writes every close in one request');
+  assert.equal(JSON.parse(cronPriceWrites[0].body).p_rows.length, 19, 'one failed ticker does not drop the others');
+  const cronStatuses = cronCalls.filter((call) => call.method === 'PATCH').map((call) => JSON.parse(call.body).backfill_status);
+  assert.deepEqual(cronStatuses.sort(), ['failed', 'ok'], 'cron records one status request per outcome');
+  assert.ok(cronCalls.some((call) => call.target.includes('/rpc/refresh_due_performance_caches')), 'a failed status write does not stop the cache refresh');
+  assert.ok(cronCalls.some((call) => call.target.includes('/rpc/ledger_performance_refresh_universe')), 'the ledger refresh still runs');
+  assert.ok(cronCalls.length <= cronTickers.length + 10, `cron makes about one request per ticker, got ${cronCalls.length}`);
+
+  const quoteWith = async (cache) => {
+    let requests = 0;
+    globalThis.fetch = async (url) => {
+      requests += 1;
+      return String(url).includes('/v7/finance/quote')
+        ? jsonResponse({ quoteResponse: { result: [{ symbol: 'VOO', regularMarketPrice: 502 }] } })
+        : jsonResponse([]);
+    };
+    try {
+      const response = await workerMod.default.fetch(
+        new Request('https://worker.test/api/market/quotes?symbols=VOO'),
+        {
+          MARKET_DATA_PROVIDER: 'yahoo',
+          ALLOWED_ORIGINS: '*',
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-role',
+          QUOTE_CACHE: cache,
+        },
+        { waitUntil: () => {} },
+      );
+      return { status: response.status, body: await response.json(), requests };
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  };
+  const cachedQuote = await quoteWith({ get: async () => [{ ticker: 'VOO', price: 501 }], put: async () => {} });
+  assert.equal(cachedQuote.body.cache, 'hit', 'a cached quote is served from KV');
+  assert.equal(cachedQuote.requests, 0, 'a cached quote reads and writes nothing in the database');
+  const quotaQuote = await quoteWith({ get: async () => null, put: async () => { throw new Error('KV put() limit exceeded for the day.'); } });
+  assert.equal(quotaQuote.status, 200, 'a failed cache write does not fail the quote');
+  assert.equal(quotaQuote.body.quotes[0].price, 502, 'the fetched quote is still returned');
+
+  const anonymousEnv = {
+    MARKET_DATA_PROVIDER: 'yahoo',
+    ALLOWED_ORIGINS: 'https://dca-tracker-git.pages.dev,https://*.dca-tracker-git.pages.dev',
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role',
+    QUOTE_CACHE: { get: async () => null, put: async () => {} },
+  };
+  const refusedCalls = [];
+  globalThis.fetch = async (url) => {
+    refusedCalls.push(String(url));
+    return new Response('', { status: 401 });
+  };
+  try {
+    for (const init of [undefined, SIGNED_IN]) {
+      const response = await workerMod.default.fetch(
+        new Request('https://worker.test/api/history?symbols=JUNK&persist=sync', init), anonymousEnv, { waitUntil: () => {} },
+      );
+      assert.equal(response.status, 401, 'history refuses a request without a valid session');
+    }
+    assert.deepEqual(refusedCalls.map((url) => new URL(url).pathname), ['/auth/v1/user'], 'a refused history request touches no table or provider');
+    for (const pathname of ['/api/chart', '/api/market/price-history']) {
+      const response = await workerMod.default.fetch(new Request(`https://worker.test${pathname}?symbol=VOO`), anonymousEnv, { waitUntil: () => {} });
+      assert.equal(response.status, 404, `${pathname} is gone`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const storedQuotes = [];
+  const storedCloses = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url);
+    if (target.includes('/v7/finance/quote')) {
+      return jsonResponse({ quoteResponse: { result: ['OLD', 'NEW', 'JUNK'].map((symbol) => ({
+        symbol, regularMarketPrice: 10, regularMarketTime: Math.floor(Date.now() / 1000),
+      })) } });
+    }
+    if (target.includes('/rest/v1/tracked_symbols')) {
+      assert.equal(init.method ?? 'GET', 'GET', 'a public quote does not register symbols');
+      return jsonResponse([{ symbol: 'NEW' }]);
+    }
+    if (target.includes('/rest/v1/quote_snapshots') && init.method === 'POST') {
+      storedQuotes.push(...JSON.parse(init.body).map((row) => row.ticker));
+      return new Response('', { status: 200 });
+    }
+    if (target.includes('/rest/v1/quote_snapshots')) {
+      return jsonResponse([{ ticker: 'OLD', price: 9, source: 'yahoo', updated_at: '2026-01-02T21:00:00Z', as_of_timestamp: '2026-01-02T21:00:00Z' }]);
+    }
+    if (target.includes('/rpc/upsert_daily_prices')) {
+      storedCloses.push(...JSON.parse(init.body).p_rows.map((row) => row.ticker));
+      return new Response('', { status: 200 });
+    }
+    return jsonResponse([]);
+  };
+  try {
+    const pending = [];
+    const response = await workerMod.default.fetch(
+      new Request('https://worker.test/api/quote?symbols=OLD,NEW,JUNK'), anonymousEnv, { waitUntil: (promise) => pending.push(promise) },
+    );
+    assert.deepEqual((await response.json()).quotes.map((quote) => quote.ticker), ['OLD', 'NEW', 'JUNK'], 'any symbol can be quoted');
+    await Promise.all(pending);
+    assert.deepEqual(storedQuotes, ['OLD', 'NEW'], 'only known or tracked symbols are stored');
+    assert.ok(!storedCloses.includes('JUNK'), 'an untracked symbol gets no daily close');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Origins of the deployed Worker config.
+  const wranglerConfig = await readFile(path.join(root, 'workers/quote/wrangler.toml'), 'utf8');
+  const deployedOrigins = /^ALLOWED_ORIGINS = "(.*)"$/m.exec(wranglerConfig)[1];
+  const allowedFor = async (origin) => (await workerMod.default.fetch(
+    new Request('https://worker.test/health', { headers: { Origin: origin } }), { ...anonymousEnv, ALLOWED_ORIGINS: deployedOrigins }, { waitUntil: () => {} },
+  )).headers.get('Access-Control-Allow-Origin') === origin;
+  assert.equal(await allowedFor('https://dca-tracker-git.pages.dev'), true, 'the production site is allowed');
+  assert.equal(await allowedFor('https://16cf94a6.dca-tracker-git.pages.dev'), true, 'preview deploys are allowed');
+  assert.equal(await allowedFor('https://someone-else.pages.dev'), false, 'other Pages sites are not allowed');
 
   const provisionalRows = workerMod.provisionalDailyPriceRows(
     '2026-05-29',

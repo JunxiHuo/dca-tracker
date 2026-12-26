@@ -12,7 +12,7 @@ crons = ["10 4,5 * * *", "15 12 * * *", "15 22 * * *", "30 8 * * 1"]
 [alias]
 papaparse = "./node_modules/papaparse/papaparse.min.js"
 
-# Cache responses across requests (1 min for /api/quote, 1 hour for /api/chart, 1 hour for /api/history).
+# Cache responses across requests (1 min for /api/quote, 1 hour for /api/history).
 [[kv_namespaces]]
 binding = "QUOTE_CACHE"
 id = "2ed3dfa2431d4937be121ffb3883a847"
@@ -23,7 +23,7 @@ binding = "SCHWAB_TOKEN_STORE"
 id = "ae98dbeb043e47158847bfcff27176c9"
 
 # CORS allow-list. `*` matches one DNS label (handles Pages preview hashes like
-# https://abc123.dca-tracker.pages.dev). Use https://*.pages.dev sparingly.
+# https://abc123.dca-tracker.pages.dev).
 [vars]
-ALLOWED_ORIGINS = "http://localhost:5173,https://dca-tracker.pages.dev,https://*.dca-tracker.pages.dev,https://dca-tracker-git.pages.dev,https://*.dca-tracker-git.pages.dev,https://*.pages.dev,https://dca-tracker-git.netlify.app"
+ALLOWED_ORIGINS = "http://localhost:5173,https://dca-tracker.pages.dev,https://*.dca-tracker.pages.dev,https://dca-tracker-git.pages.dev,https://*.dca-tracker-git.pages.dev,https://dca-tracker-git.netlify.app"
 MARKET_DATA_PROVIDER = "schwab"

@@ -36,7 +36,7 @@ assert.match(health, /supabase\.rpc\('tracked_symbol_coverage', \{ p_benchmark: 
 assert.doesNotMatch(health, /supabase\.rpc\('daily_price_coverage_v2'/, 'health page no longer derives rows from existing prices');
 assert.match(health, /row\.backfill_status === 'pending' \? 'warn' : 'bad'/, 'zero-row symbols remain visible as pending or missing');
 assert.match(dashboard, /registerTrackedSymbols\(symbols, 'dashboard'\)/, 'dashboard quote symbols register with the same registry');
-assert.match(worker, /updateTrackedSymbolBackfill\(env, item\.ticker, backfillFailureStatus\(failure\)/, 'worker records failed backfills');
+assert.match(worker, /failure \? backfillFailure\(item\.ticker, failure\) : seriesOutcome\(item\)/, 'worker records failed backfills');
 assert.match(worker, /series\.points\.length > 0 \? 'ok' : 'missing'/, 'worker records zero-row backfills as missing');
 
 assert.match(universeMigration, /returns table \(\s*symbol text,\s*current_position text,\s*required_start date,\s*required_end date/s, 'price universe exposes required_start and status');
