@@ -1,6 +1,6 @@
 # Portfolio Ledger Quote Worker
 
-免 CORS 行情接口。默认使用 Yahoo Finance；设置 `MARKET_DATA_PROVIDER=schwab` 后使用 Charles Schwab Market Data Production。Worker 只实现市场数据，不实现账户、持仓、订单、交易记录或下单能力。
+免 CORS 行情接口。默认使用 Yahoo Finance；设置 `MARKET_DATA_PROVIDER=schwab` 后使用 Charles Schwab Market Data Production。另外每天两次把账户所有者的嘉信交易记录同步进账本。Worker 不实现持仓查询、订单查询或下单能力。
 
 ## 部署步骤（首次 ~10 分钟）
 
@@ -34,10 +34,27 @@ npx wrangler secret put SCHWAB_REDIRECT_URI
 首次授权：
 
 1. `SCHWAB_REDIRECT_URI` 必须和 Schwab Developer Portal App 中配置的 Callback URL 完全一致，例如生产 Worker callback `https://dca-quote.891390734.workers.dev/api/schwab/oauth/callback`。
-2. 部署 Worker，访问 `/api/schwab/oauth/url`，打开返回的 `authorizationUrl`。
-3. 登录 Schwab 并授权 Market Data。
+2. 设置 `SCHWAB_OWNER_USER_ID` 并部署 Worker，然后以该用户登录应用，在「数据健康」页点「重新授权」。授权链接 10 分钟内有效；授权、刷新和同步状态接口只响应该用户，未设置时返回 503。
+3. 登录 Schwab 并授权。
 4. 回调会用 `authorization_code` 换 token，并把新的 refresh token 写入 `SCHWAB_TOKEN_STORE` KV。页面不会显示 token。
 5. 后续 access token 会在过期前自动通过 refresh token 刷新；如果 Schwab 返回新的 refresh token，Worker 会写回 KV。refresh token 缺失或失效时接口会返回明确错误，需要重新授权。
+
+### 自动同步嘉信交易
+
+前提：
+
+1. Schwab Developer Portal 的应用开通 **Accounts and Trading Production**，开通后重新授权一次。
+2. 数据库已执行 `0068_schwab_auto_sync.sql`。
+3. 账本里已导入过一次嘉信 CSV，自动同步从最近一笔往后接。
+4. 设置 secret：`SCHWAB_OWNER_USER_ID`（应用里的用户 ID）。嘉信登录下有多个账户时，再设置 `SCHWAB_ACCOUNT_LAST4`。
+
+运行时间：UTC 12:15 和 22:15，以及每次授权成功之后。refresh token 7 天过期，过期期间漏掉的记录在重新授权后补上。
+
+写入规则（`src/schwabSync.ts`）：
+
+- 从账本最近一笔嘉信记录往前 30 天开始拉取，经 CSV 导入的同一套解析和数据库校验写入，只追加。
+- 重叠期内一笔都对不上，或有记录与账本相似但不一致，整批不写，状态显示为停止。
+- 期权、转仓、拆股、内部划转等无法判断的记录不写入，在「数据健康」页列出 90 天。
 
 部署完成后会输出 URL（如 `https://dca-quote.your-account.workers.dev`），把它填到前端 `.env.local`：
 
@@ -68,6 +85,6 @@ VITE_QUOTE_WORKER_URL=https://dca-quote.your-account.workers.dev
 - Yahoo 接口是非官方反向工程，实时性可能延迟，且未来可能被加限。Worker 会返回 `source`、`asOf`、`fetchedAt`、`realtime`、`delayMinutes`、`fallback` 等元数据，前端不要硬编码延迟分钟数。
 - 单 IP 频繁触发可能被 Yahoo 限流；1 分钟缓存 + 前端限频轮询在单用户场景下基本不会撞墙。
 - `User-Agent` header **不能省**，否则 401。
-- Schwab provider 有硬性 endpoint allow-list：只允许 `https://api.schwabapi.com/marketdata/v1/`；任何 account/order/position/transaction/trader endpoint 都会在发出请求前被拒绝。
+- Schwab 请求有硬性 endpoint allow-list：行情只允许 `/marketdata/v1/`；交易同步只允许 `GET /trader/v1/accounts/accountNumbers` 和 `GET /trader/v1/accounts/{hash}/transactions`。其他 account/order/position 接口在发出请求前被拒绝。
 - 401 会 refresh token 后重试一次；429 会按 `Retry-After` 或默认 1 秒退避一次，不会死循环。
 - 日志会脱敏 `client_secret`、`access_token`、`refresh_token` 和 Bearer token。

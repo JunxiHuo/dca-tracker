@@ -185,6 +185,29 @@ export function buildSchwabAuthorizeUrl(env: SchwabEnv, state?: string): string 
   return `${SCHWAB_AUTH_URL}?${params.toString()}`;
 }
 
+const OAUTH_STATE_TTL_MS = 10 * 60_000;
+
+function oauthStateKey(env: SchwabEnv): Promise<CryptoKey> {
+  assertSchwabOAuthConfig(env);
+  return crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(env.SCHWAB_CLIENT_SECRET!), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'],
+  );
+}
+
+/** Signed and short-lived, so only a login the owner started can store a token. */
+export async function createSchwabOAuthState(env: SchwabEnv, now = Date.now()): Promise<string> {
+  const expires = String(now + OAUTH_STATE_TTL_MS);
+  const signature = await crypto.subtle.sign('HMAC', await oauthStateKey(env), new TextEncoder().encode(expires));
+  return `${expires}.${[...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export async function isValidSchwabOAuthState(env: SchwabEnv, state: string, now = Date.now()): Promise<boolean> {
+  const match = /^(\d+)\.([0-9a-f]{64})$/.exec(state);
+  if (!match || Number(match[1]) < now) return false;
+  const signature = Uint8Array.from(match[2].match(/../g)!, (byte) => parseInt(byte, 16));
+  return crypto.subtle.verify('HMAC', await oauthStateKey(env), signature, new TextEncoder().encode(match[1]));
+}
+
 export async function exchangeSchwabAuthorizationCode(
   env: SchwabEnv,
   code: string,
@@ -296,7 +319,7 @@ export class SchwabMarketDataClient implements MarketDataProvider {
     return this.requestWithAuth<T>(url, true);
   }
 
-  private async requestWithAuth<T>(url: URL, allowRefreshRetry: boolean): Promise<T> {
+  protected async requestWithAuth<T>(url: URL, allowRefreshRetry: boolean): Promise<T> {
     await throttleSchwabRequests(this.sleeper);
     const token = await this.getAccessToken();
     const response = await this.fetcher(url.toString(), {
