@@ -1,4 +1,4 @@
-import { isoDateInNewYork, usMarketSessionForQuoteTime } from './nyseCalendar.js';
+import { isoDateInNewYork, lastCompletedNyseTradingDate, usMarketSessionForQuoteTime } from './nyseCalendar.js';
 
 export type MarketDataProviderName = 'yahoo' | 'schwab';
 
@@ -437,12 +437,12 @@ export function normalizeSchwabQuote(symbol: string, row: SchwabQuote, now = new
   };
 }
 
-export function schwabHistoryParams(symbol: string, params: URLSearchParams): URLSearchParams {
+export function schwabHistoryParams(symbol: string, params: URLSearchParams, now = new Date()): URLSearchParams {
   const out = new URLSearchParams({ symbol });
   const passthrough = ['periodType', 'period', 'frequencyType', 'frequency', 'startDate', 'endDate', 'needExtendedHoursData', 'needPreviousClose'];
   for (const key of passthrough) {
     const value = params.get(key);
-    if (value) out.set(key, schwabHistoryDateParam(key, value));
+    if (value) out.set(key, schwabHistoryDateParam(key, value, now));
   }
   if (!out.has('periodType')) out.set('periodType', 'year');
   if (!out.has('period')) out.set('period', rangeToSchwabPeriod(params.get('range') ?? '10y'));
@@ -452,12 +452,14 @@ export function schwabHistoryParams(symbol: string, params: URLSearchParams): UR
   return out;
 }
 
-function schwabHistoryDateParam(key: string, value: string): string {
-  if ((key === 'startDate' || key === 'endDate') && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const [year, month, day] = value.split('-').map(Number);
-    return String(Date.UTC(year, month - 1, day));
-  }
-  return value;
+function schwabHistoryDateParam(key: string, value: string, now: Date): string {
+  if ((key !== 'startDate' && key !== 'endDate') || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  if (key === 'startDate') return String(Date.parse(value));
+  // A daily candle is stamped 05:00 or 06:00 UTC, so the end has to pass
+  // midnight of the last day. A day still trading has no final close yet.
+  const completed = lastCompletedNyseTradingDate(now);
+  const end = value < completed ? value : completed;
+  return String(Math.min(Date.parse(end) + 86_400_000, now.getTime()));
 }
 
 export function schwabHistoryToSeries(symbol: string, data: SchwabPriceHistoryResponse): HistorySeries {

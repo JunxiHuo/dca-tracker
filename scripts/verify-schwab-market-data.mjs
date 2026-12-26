@@ -952,6 +952,13 @@ try {
   assert.equal(quotaQuote.status, 200, 'a failed cache write does not fail the quote');
   assert.equal(quotaQuote.body.quotes[0].price, 502, 'the fetched quote is still returned');
 
+  // The end date is inclusive, but never reaches a day without a final close.
+  const schwabEnd = (endDate, now) => Number(mod.schwabHistoryParams('SPY', new URLSearchParams({ startDate: '2026-06-01', endDate }), new Date(now)).get('endDate'));
+  assert.equal(schwabEnd('2026-06-02', '2026-06-04T12:00:00Z'), Date.parse('2026-06-03T00:00:00Z'), 'the last requested day is included');
+  assert.equal(schwabEnd('2026-06-04', '2026-06-04T15:00:00Z'), Date.parse('2026-06-04T00:00:00Z'), 'a day still trading is left out');
+  assert.equal(schwabEnd('2026-06-04', '2026-06-04T21:00:00Z'), Date.parse('2026-06-04T21:00:00Z'), 'after the close today is included, without asking for the future');
+  assert.equal(schwabEnd('2026-06-07', '2026-06-07T12:00:00Z'), Date.parse('2026-06-06T00:00:00Z'), 'a weekend end date stops after Friday');
+
   // Schwab closes take the dividend adjustment from Yahoo.
   const day = (iso) => Date.parse(`${iso}T06:00:00Z`);
   const schwabDays = ['2026-05-26', '2026-05-27', '2026-05-28', '2026-05-29', '2026-06-01', '2026-06-02', '2026-06-03'];
