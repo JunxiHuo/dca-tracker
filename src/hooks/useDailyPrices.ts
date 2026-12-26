@@ -5,6 +5,8 @@ import { isoDateInNewYork } from '@/lib/nyse-calendar';
 import { normalizeSymbol, normalizeSymbols } from '@/lib/symbols';
 import { LOCAL_MODE } from '@/lib/localMode';
 import { getLocalData } from '@/lib/localData';
+import { READ_ONLY_SHARE } from '@/lib/shareSession';
+import { signedInFetch } from '@/lib/workerFetch';
 import { fetchAllRows, fetchHistoryPages, symbolsNeedingBackfill, SUPABASE_PAGE_SIZE, type PriceBounds, type PriceMap } from '@/lib/priceBackfill';
 
 export type { PriceBounds, PriceMap } from '@/lib/priceBackfill';
@@ -111,7 +113,7 @@ async function backfillViaWorker(symbols: string[], earliestDate: string, basis:
   const range = pickRange(earliestDate);
   const map: PriceMap = new Map();
   const pages = await fetchHistoryPages(symbols, range, async (params) => {
-    const r = await fetch(`${WORKER_BASE}/api/history?${params}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const r = await signedInFetch(`${WORKER_BASE}/api/history?${params}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!r.ok) throw new Error(`历史价格服务返回 ${r.status}`);
     return (await r.json()) as WorkerHistoryResponse;
   });
@@ -126,6 +128,7 @@ async function backfillViaWorker(symbols: string[], earliestDate: string, basis:
  * Returns daily close prices for the requested symbols starting from earliestDate.
  * Stored closes settle the initial read. Missing coverage is filled in a
  * separate cached query so a slow provider cannot hold the whole page open.
+ * A share viewer has no session to backfill with and sees stored closes only.
  */
 export function useDailyPrices(symbols: string[], earliestDate: string | null, basis: PriceBasis = 'adjusted', bounds?: PriceBounds) {
   const uniqSorted = useMemo(() => normalizeSymbols(symbols), [symbols]);
@@ -157,7 +160,7 @@ export function useDailyPrices(symbols: string[], earliestDate: string | null, b
   );
   const backfill = useQuery<PriceMap>({
     queryKey: ['daily_prices_backfill', missing.join(','), earliestDate, basis, boundsKey],
-    enabled: !LOCAL_MODE && stored.isSuccess && missing.length > 0,
+    enabled: !LOCAL_MODE && !READ_ONLY_SHARE && stored.isSuccess && missing.length > 0,
     staleTime: 10 * 60 * 1000,
     retry: false,
     refetchOnWindowFocus: false,

@@ -6,6 +6,7 @@ import {
   type ApiEndpoint,
 } from '@/lib/apiRateLimit';
 import { normalizeSymbol, normalizeSymbols } from '@/lib/symbols';
+import { signedInFetch } from '@/lib/workerFetch';
 
 export type QuoteSource = 'schwab' | 'yahoo';
 
@@ -172,7 +173,7 @@ export async function fetchHistoryPage(
   if (startDates) params.set('startDates', startDates);
   if (endDates) params.set('endDates', endDates);
   const url = `${WORKER_BASE}/api/history?${params.toString()}`;
-  const r = await rateLimited('history', () => fetch(url), API_LIMIT_CONFIG);
+  const r = await rateLimited('history', () => signedInFetch(url), API_LIMIT_CONFIG);
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
     const msg = (body as { message?: string }).message ?? `http ${r.status}`;

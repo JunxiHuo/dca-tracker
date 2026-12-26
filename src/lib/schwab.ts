@@ -1,5 +1,5 @@
 import { WORKER_BASE } from '@/lib/quote';
-import { supabase } from '@/lib/supabase';
+import { signedInFetch } from '@/lib/workerFetch';
 import type { SchwabSyncStatus } from '@/lib/schwabSync';
 
 // Schwab market-data token health, surfaced on the data-health page.
@@ -19,9 +19,8 @@ export interface SchwabAuthStatus {
 const NEEDS_REAUTH = /invalid_grant|expired|revoked|unsupported_token_type|no.?refresh.?token/i;
 
 /** The Worker's Schwab endpoints answer only the account owner. */
-async function ownerFetch(path: string): Promise<Response> {
-  const { data } = await supabase.auth.getSession();
-  return fetch(`${WORKER_BASE}${path}`, { headers: { Authorization: `Bearer ${data.session?.access_token ?? ''}` } });
+function ownerFetch(path: string): Promise<Response> {
+  return signedInFetch(`${WORKER_BASE}${path}`);
 }
 
 export async function fetchSchwabSyncStatus(): Promise<SchwabSyncStatus | null> {
