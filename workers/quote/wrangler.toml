@@ -8,6 +8,10 @@ compatibility_date = "2025-12-01"
 [triggers]
 crons = ["10 4,5 * * *", "15 12 * * *", "15 22 * * *", "30 8 * * 1"]
 
+# Shared code in ../../src imports it, and the deploy installs only this package's dependencies.
+[alias]
+papaparse = "./node_modules/papaparse/papaparse.min.js"
+
 # Cache responses across requests (1 min for /api/quote, 1 hour for /api/chart, 1 hour for /api/history).
 [[kv_namespaces]]
 binding = "QUOTE_CACHE"
