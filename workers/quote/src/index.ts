@@ -376,9 +376,7 @@ async function runDailyPriceSync(env: Env): Promise<void> {
         console.warn(`[cron] no points for ${ticker}`);
         outcomes.push({ symbol: ticker, status: 'missing' });
       } else {
-        // Without adjusted closes, write only the last days, so that the
-        // adjusted history already stored is kept.
-        fetched.push(series.unadjusted ? { ...series, points: series.points.slice(-5) } : series);
+        fetched.push(series);
       }
     } catch (err) {
       console.error(`[cron] failed ${ticker}:`, err);
@@ -1367,7 +1365,8 @@ export function historySourceForDailyPrices(env: Env, series: Pick<HistorySeries
 
 export async function upsertDailyPriceSeriesBulk(env: Env, series: HistorySeries[]): Promise<void> {
   const updatedAt = new Date().toISOString();
-  const rows = series.flatMap((item) => item.points.map((p) => ({
+  const recent = addDays(updatedAt.slice(0, 10), -7);
+  const toRows = (item: HistorySeries, points: HistoryPoint[]) => points.map((p) => ({
     ticker: item.ticker,
     trade_date: p.date,
     close: p.close,
@@ -1376,8 +1375,25 @@ export async function upsertDailyPriceSeriesBulk(env: Env, series: HistorySeries
     as_of_timestamp: p.asOfTimestamp ?? updatedAt,
     is_provisional: false,
     updated_at: updatedAt,
-  })));
-  await upsertDailyPriceRows(env, rows);
+  }));
+  await upsertDailyPriceRows(env, series.flatMap((item) => toRows(item, item.unadjusted
+    ? item.points.filter((p) => p.date >= recent)
+    : item.points)));
+  // Without adjusted closes, older days are only added where none is stored,
+  // so that adjusted closes already in the table are kept.
+  await insertMissingDailyPriceRows(env, series.flatMap((item) => (item.unadjusted
+    ? toRows(item, item.points.filter((p) => p.date < recent))
+    : [])));
+}
+
+async function insertMissingDailyPriceRows(env: Env, rows: Array<Record<string, unknown>>): Promise<void> {
+  if (rows.length === 0) return;
+  const r = await fetch(`${env.SUPABASE_URL!}/rest/v1/daily_prices?on_conflict=ticker,trade_date`, {
+    method: 'POST',
+    headers: { ...supabaseHeaders(env), Prefer: 'resolution=ignore-duplicates,return=minimal' },
+    body: JSON.stringify(rows),
+  });
+  if (!r.ok) throw new Error(`supabase daily_prices insert ${r.status}: ${await r.text()}`);
 }
 
 async function upsertHistorySnapshotsWhenClosed(env: Env, series: HistorySeries[], now = new Date()): Promise<void> {

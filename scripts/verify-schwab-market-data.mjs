@@ -955,8 +955,9 @@ try {
   // Schwab closes take the dividend adjustment from Yahoo.
   const day = (iso) => Date.parse(`${iso}T06:00:00Z`);
   const schwabDays = ['2026-05-26', '2026-05-27', '2026-05-28', '2026-05-29', '2026-06-01', '2026-06-02', '2026-06-03'];
-  const syncWithYahoo = async (yahooHistory) => {
+  const syncWithYahoo = async (yahooHistory, run) => {
     const writes = [];
+    const inserts = [];
     let yahooUrl = null;
     globalThis.fetch = async (url, init = {}) => {
       const target = String(url);
@@ -969,22 +970,36 @@ try {
         yahooUrl = new URL(target);
         return yahooHistory();
       }
+      if (target.includes('/auth/v1/user')) return signedInUser();
+      if (target.includes('/rpc/daily_price_missing_ranges')) {
+        return jsonResponse([
+          { symbol: 'SPY', start_date: schwabDays[0], end_date: schwabDays[0] },
+          { symbol: 'SPY', start_date: schwabDays.at(-1), end_date: schwabDays.at(-1) },
+        ]);
+      }
+      if (target.includes('/rest/v1/daily_prices?on_conflict=')) {
+        assert.match(init.headers.Prefer, /resolution=ignore-duplicates/, 'older rows never replace stored ones');
+        inserts.push(...JSON.parse(init.body));
+      }
       if (target.includes('/rpc/upsert_daily_prices')) writes.push(...JSON.parse(init.body).p_rows.filter((row) => !row.is_provisional));
       return jsonResponse([]);
     };
     try {
       mod.resetSchwabClientForTests();
       const pending = [];
-      await workerMod.default.scheduled(
-        { cron: '10 4 * * *' },
-        { ...env, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role', QUOTE_CACHE: { get: async () => null, put: async () => {} } },
-        { waitUntil: (promise) => pending.push(promise) },
-      );
+      const workerEnv = { ...env, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role', QUOTE_CACHE: { get: async () => null, put: async () => {} } };
+      const ctx = { waitUntil: (promise) => pending.push(promise) };
+      if (run === 'history') {
+        const response = await workerMod.default.fetch(new Request(`https://worker.test/api/history?symbols=SPY&startDate=${schwabDays[0]}&endDate=${schwabDays.at(-1)}&persist=sync`, SIGNED_IN), workerEnv, ctx);
+        assert.equal(response.status, 200, 'history succeeds without Yahoo');
+      } else {
+        await workerMod.default.scheduled({ cron: '10 4 * * *' }, workerEnv, ctx);
+      }
       await Promise.all(pending);
     } finally {
       globalThis.fetch = originalFetch;
     }
-    return { writes, yahooUrl };
+    return { writes, inserts, yahooUrl };
   };
   // A dividend goes ex on 06-02: earlier closes are scaled by 0.99. Yahoo lacks 05-28.
   const yahooDays = schwabDays.filter((iso) => iso !== '2026-05-28');
@@ -1003,8 +1018,24 @@ try {
   );
   assert.equal(Number(adjusted.yahooUrl.searchParams.get('period1')), Date.parse('2026-05-26T00:00:00Z') / 1000, 'the adjustment covers the whole Schwab range');
   for (const failure of [() => new Response('Too Many Requests', { status: 429 }), () => jsonResponse({ chart: { result: [] } })]) {
-    const { writes } = await syncWithYahoo(failure);
-    assert.deepEqual(writes.map((row) => row.trade_date), schwabDays.slice(-5), 'without Yahoo only the last days are written, so stored adjusted closes survive');
+    const AdjustedRealDate = globalThis.Date;
+    globalThis.Date = class extends AdjustedRealDate {
+      constructor(...args) {
+        super(...(args.length === 0 ? ['2026-06-04T04:10:00.000Z'] : args));
+      }
+      static now() {
+        return AdjustedRealDate.parse('2026-06-04T04:10:00.000Z');
+      }
+    };
+    try {
+      for (const run of ['cron', 'history']) {
+        const { writes, inserts } = await syncWithYahoo(failure, run);
+        assert.deepEqual(writes.map((row) => row.trade_date), schwabDays.slice(2), `${run}: without Yahoo only the last week is updated`);
+        assert.deepEqual(inserts.map((row) => row.trade_date), schwabDays.slice(0, 2), `${run}: older days are only filled in, so stored adjusted closes survive`);
+      }
+    } finally {
+      globalThis.Date = AdjustedRealDate;
+    }
   }
 
   const anonymousEnv = {
