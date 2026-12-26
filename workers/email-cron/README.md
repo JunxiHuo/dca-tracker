@@ -8,7 +8,8 @@
 2. 算出 Asia/Shanghai 本地日期的"明天"
 3. 如果明天是 NYSE 交易日，且是当月**第一个**交易日 → 是候选发送日
 4. 查 Supabase `settings` 表里 `email_enabled = true` 且 `email_to` 不为空的用户
-5. KV 去重（`sent:<user_id>:<YYYY-MM>`，TTL 40 天）→ 调用 Resend 发邮件 → 写 `email_log` 二级去重
+5. KV 去重（`sent:<user_id>:<YYYY-MM>`，TTL 40 天）→ 调用 Resend 发邮件 → 写 `email_log` 留档
+6. 读取设置或发信遇到网络错误、429、5xx 时，隔 5 秒、30 秒、2 分钟各重试一次；Resend 幂等键保证 24 小时内不重发
 
 ## 部署步骤
 

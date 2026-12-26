@@ -7,14 +7,14 @@
  *   1. Compute "tomorrow" in the reminder time zone (Asia/Shanghai).
  *   2. If tomorrow is the FIRST NYSE trading day of its month → candidate.
  *   3. For each user with email_enabled = true and email_to set:
- *        - Skip if email_log already has a row for this (user_id, year-month).
- *        - Send Resend email.
- *        - Record email_log entry to dedupe.
+ *        - Skip if EMAIL_KV already has a key for this (user_id, year-month).
+ *        - Send Resend email, retrying temporary failures.
+ *        - Record the KV key, and an email_log row for reference.
  */
 
 import {
   monthlyReminderCandidate,
-} from './nyse-calendar';
+} from './nyse-calendar.ts';
 
 export interface Env {
   EMAIL_KV: KVNamespace;
@@ -32,6 +32,24 @@ interface SettingsRow {
   email_enabled: boolean;
   email_to: string | null;
   monthly_dca_usd: number | null;
+}
+
+/** The reminder has one day a month to go out, so temporary failures are retried. */
+const RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+
+async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const last = attempt === RETRY_DELAYS_MS.length;
+    try {
+      const response = await fetch(url, init);
+      if (last || (response.status !== 429 && response.status < 500)) return response;
+      console.warn(`[cron] ${new URL(url).host} returned ${response.status}, retrying`);
+    } catch (err) {
+      if (last) throw err;
+      console.warn(`[cron] ${new URL(url).host} unreachable, retrying:`, err);
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+  }
 }
 
 export default {
@@ -89,13 +107,14 @@ async function runDailyCheck(env: Env, opts: { force?: boolean } = {}) {
     }
 
     try {
-      await sendReminder(env, s.email_to, {
+      await sendReminder(env, s.email_to, `reminder/${s.user_id}/${candidate}`, {
         nextTradingDay: candidate,
         ym,
         monthlyDca: s.monthly_dca_usd,
       });
       // Record dedupe regardless of force, for the reason explained above.
-      await env.EMAIL_KV.put(dedupeKey, '1', { expirationTtl: 60 * 60 * 24 * 40 });
+      await env.EMAIL_KV.put(dedupeKey, '1', { expirationTtl: 60 * 60 * 24 * 40 })
+        .catch((e) => console.error(`[cron] dedupe key not stored for user=${s.user_id}:`, e));
       await recordEmailLog(env, s.user_id, ym).catch((e) => console.warn('email_log write failed', e));
       console.log(`[cron] sent to ${s.email_to} for ${ym}${opts.force ? ' (force)' : ''}`);
     } catch (err) {
@@ -105,7 +124,7 @@ async function runDailyCheck(env: Env, opts: { force?: boolean } = {}) {
 }
 
 async function fetchEligibleSettings(env: Env): Promise<SettingsRow[]> {
-  const r = await fetch(
+  const r = await fetchWithRetry(
     `${env.SUPABASE_URL}/rest/v1/settings?select=user_id,email_enabled,email_to,monthly_dca_usd&email_enabled=eq.true&email_to=not.is.null`,
     {
       headers: {
@@ -137,6 +156,7 @@ async function recordEmailLog(env: Env, userId: string, ym: string): Promise<voi
 async function sendReminder(
   env: Env,
   to: string,
+  idempotencyKey: string,
   ctx: { nextTradingDay: string; ym: string; monthlyDca: number | null },
 ): Promise<void> {
   const subject = `📅 明天 (${ctx.nextTradingDay}) 是 ${ctx.ym} 美股第一个交易日 — 别忘了入金`;
@@ -159,11 +179,13 @@ async function sendReminder(
     </div>
   `;
 
-  const resp = await fetch('https://api.resend.com/emails', {
+  const resp = await fetchWithRetry('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      // Resend drops a repeat of the same key for 24 hours, so a retry cannot send twice.
+      'Idempotency-Key': idempotencyKey,
     },
     body: JSON.stringify({
       from: env.FROM_EMAIL,

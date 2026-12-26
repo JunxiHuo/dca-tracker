@@ -4,8 +4,9 @@
 
 Portfolio Ledger owns portfolio transactions, cashflows, settings, derived
 performance, cached market prices, and sanitized sharing. It consumes market
-data and email-delivery services but does not place trades, synchronize a
-brokerage account, or delegate financial calculations to an external provider.
+data and email-delivery services and appends the owner's Schwab transactions to
+the ledger. It does not place trades or delegate financial calculations to an
+external provider.
 
 The browser, quote Worker, email Worker, and Supabase project are inside the
 operated system boundary. Schwab Market Data, Yahoo-compatible fallback
@@ -30,7 +31,8 @@ The React/Vite application runs on Cloudflare Pages. Authenticated routes use
 Supabase Email Magic Link, RLS-protected tables, and RPCs. The public
 `/share/:token` route uses only sanitized security-definer RPCs.
 
-The browser calls the quote Worker for market data. It does not receive Worker
+The browser calls the quote Worker for market data. Quotes and symbol search are
+public; price history needs a signed-in user, so share viewers read stored closes. It does not receive Worker
 service credentials and does not call the email Worker in normal use.
 
 ### Quote Worker
@@ -40,14 +42,15 @@ KV, persists daily prices through service-role access, tracks write health, and
 refreshes due performance caches on schedules declared in `wrangler.toml`.
 
 Schwab Market Data is the configured provider. Yahoo-compatible routes and
-fallback behavior remain part of the implementation. The Worker explicitly
-does not implement brokerage account, position, order, or trading access.
+fallback behavior remain part of the implementation. The Worker reads the
+owner's Schwab account list and transactions for the ledger sync; positions,
+orders, and trading are blocked by its endpoint allow-list.
 
 ### Email Worker
 
 `workers/email-cron` determines the next NYSE trading day, reads opted-in
-settings with service-role access, sends through Resend, and uses KV plus
-`email_log` for two-layer deduplication.
+settings with service-role access, and sends through Resend. KV deduplicates by
+month, a Resend idempotency key makes retries safe, and `email_log` keeps a record.
 
 ### Supabase
 
@@ -90,7 +93,7 @@ performance cache. Otherwise the refresh can run before the new prices exist.
 ### Monthly Reminder
 
 ```text
-Cloudflare cron -> NYSE calendar -> opted-in settings -> KV/email_log dedupe
+Cloudflare cron -> NYSE calendar -> opted-in settings -> KV dedupe
                                                     `-> Resend
 ```
 
@@ -129,6 +132,9 @@ deployment.
 - Worker routes, schedules, KV bindings, and public variables live in each
   `wrangler.toml`.
 - Real secrets are configured out of band and are never project files.
+- The Workers Free plan allows 50 external subrequests per invocation and 1,000
+  KV writes per day. The daily sync therefore writes prices and statuses in
+  bulk, and a failed cache write does not fail a response.
 - `public/_redirects` provides the Cloudflare Pages SPA fallback.
 
 ## External Dependencies
@@ -137,6 +143,7 @@ deployment.
 - Cloudflare Pages, Workers, Cron Triggers, and KV host the deployable runtime.
 - Schwab Market Data is the primary quote and history provider.
 - Yahoo-compatible endpoints remain an implementation fallback.
+- Schwab Trader API supplies the owner's transactions, read-only.
 - Resend delivers reminder email.
 - The NYSE trading calendar determines reminder and market-day behavior.
 

@@ -14,7 +14,7 @@
     "test:finance": "node --experimental-strip-types scripts/verify-performance-fixtures.mjs && node --experimental-strip-types scripts/verify-target-projection.mjs && node --experimental-strip-types scripts/verify-goal-probability.mjs && node --experimental-strip-types scripts/verify-portfolio-ledger.mjs && node --experimental-strip-types scripts/verify-portfolio-performance-reconciliation.mjs && node --experimental-strip-types scripts/verify-ledger-export.mjs",
     "test:goal-probability": "node --experimental-strip-types scripts/verify-goal-probability.mjs",
     "test:csv-import": "node --experimental-strip-types scripts/verify-schwab-transactions.ts",
-    "test:email-reminder": "node --experimental-strip-types scripts/verify-email-reminder-dates.mjs",
+    "test:email-reminder": "node --experimental-strip-types scripts/verify-email-reminder-dates.mjs && node --experimental-strip-types scripts/verify-email-reminder-send.mjs",
     "test:nyse-calendar-sync": "node scripts/verify-nyse-calendar-sync.mjs",
     "test:repo-policy": "node --test scripts/verify-repository-policy.test.mjs && node scripts/verify-repository-policy.mjs",
     "test:migration-numbering": "node scripts/verify-migration-numbering.mjs",
