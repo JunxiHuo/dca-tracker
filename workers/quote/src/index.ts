@@ -26,9 +26,11 @@
 
 import {
   buildSchwabAuthorizeUrl,
+  createSchwabOAuthState,
   currentSchwabRefreshToken,
   exchangeSchwabAuthorizationCode,
   isSchwabCompatibleSymbol,
+  isValidSchwabOAuthState,
   marketDataProviderFromEnv,
   marketSessionLabel,
   normalizeSymbol,
@@ -56,6 +58,7 @@ import {
   type SupportedEtf,
 } from './etfHoldings.js';
 import { refreshLedgerPerformanceForUser, runLedgerPerformanceSync } from './ledgerPerformance';
+import { readSchwabSyncStatus, runSchwabSync } from './schwabSync';
 
 export interface Env {
   QUOTE_CACHE: KVNamespace;
@@ -70,6 +73,8 @@ export interface Env {
   SCHWAB_REDIRECT_URI?: string;
   SCHWAB_REFRESH_TOKEN?: string;
   SCHWAB_TOKEN_STORE?: KVNamespace;
+  SCHWAB_OWNER_USER_ID?: string;
+  SCHWAB_ACCOUNT_LAST4?: string;
 }
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
@@ -141,13 +146,16 @@ export default {
         return withCors(await handlePriceHistory(url, env), corsHeaders);
       }
       if (url.pathname === '/api/schwab/oauth/url') {
-        return withCors(await handleSchwabAuthorizeUrl(url, env), corsHeaders);
+        return withCors(await requireSchwabOwner(req, env) ?? await handleSchwabAuthorizeUrl(env), corsHeaders);
       }
       if (url.pathname === '/api/schwab/oauth/callback') {
-        return withCors(await handleSchwabCallback(url, env), corsHeaders);
+        return withCors(await handleSchwabCallback(url, env, ctx), corsHeaders);
       }
       if (url.pathname === '/api/schwab/oauth/refresh') {
-        return withCors(await handleSchwabRefresh(env), corsHeaders);
+        return withCors(await requireSchwabOwner(req, env) ?? await handleSchwabRefresh(env), corsHeaders);
+      }
+      if (url.pathname === '/api/schwab/sync') {
+        return withCors(await requireSchwabOwner(req, env) ?? json({ status: await readSchwabSyncStatus(env) }), corsHeaders);
       }
       if (url.pathname === '/api/chart') {
         return withCors(await handleChart(url, env), corsHeaders);
@@ -190,11 +198,13 @@ export default {
       ctx.waitUntil(runEtfHoldingsSync(env));
       return;
     }
+    // New Schwab trades go first, so the price sync covers their symbols.
     // The V2 curve depends on the closes the daily sync just wrote, so it runs
     // after that sync rather than on a trigger of its own — the account's cron
     // trigger budget is nearly spent, and an independent schedule would race
     // the prices it reads.
-    ctx.waitUntil(runDailyPriceSync(env).then(() => runLedgerPerformanceSync(env))
+    const schwabSync = event.cron.startsWith('15 ') ? runSchwabSync(env) : Promise.resolve(null);
+    ctx.waitUntil(schwabSync.then(() => runDailyPriceSync(env)).then(() => runLedgerPerformanceSync(env))
       .then((items) => {
         if (items.length > 0) console.log('[cron] ledger_twr_v2', JSON.stringify(items));
       })
@@ -220,18 +230,11 @@ type EtfRefreshItem = {
  */
 async function handleLedgerPerformanceRefresh(req: Request, env: Env): Promise<Response> {
   if (!hasSupabase(env)) return json({ error: 'service_unavailable' }, 503);
-  const authorization = req.headers.get('authorization') ?? '';
-  if (!/^Bearer\s+\S+$/i.test(authorization)) return json({ error: 'unauthorized' }, 401);
-  const userResponse = await fetch(`${env.SUPABASE_URL!}/auth/v1/user`, {
-    headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY!, Authorization: authorization },
-  });
-  if (userResponse.status === 401 || userResponse.status === 403) return json({ error: 'unauthorized' }, 401);
-  if (!userResponse.ok) throw new Error(`auth_user_${userResponse.status}`);
-  const user = (await userResponse.json()) as { id?: string };
-  if (!user.id || !/^[0-9a-f-]{36}$/i.test(user.id)) return json({ error: 'unauthorized' }, 401);
+  const userId = await signedInUserId(req, env);
+  if (!userId) return json({ error: 'unauthorized' }, 401);
 
   const settingsResponse = await fetch(
-    `${env.SUPABASE_URL!}/rest/v1/settings?select=selected_benchmark,benchmarks&user_id=eq.${user.id}`,
+    `${env.SUPABASE_URL!}/rest/v1/settings?select=selected_benchmark,benchmarks&user_id=eq.${userId}`,
     { headers: supabaseHeaders(env) },
   );
   if (!settingsResponse.ok) throw new Error(`settings_${settingsResponse.status}`);
@@ -240,8 +243,28 @@ async function handleLedgerPerformanceRefresh(req: Request, env: Env): Promise<R
   const selected = normalizeSymbol(settings?.selected_benchmark ?? '');
   const benchmark = selected && benchmarks.includes(selected) ? selected : benchmarks[0] ?? 'SPY';
 
-  const result = await refreshLedgerPerformanceForUser(env, user.id, benchmark);
+  const result = await refreshLedgerPerformanceForUser(env, userId, benchmark);
   return json({ status: result.status, points: result.points ?? 0, complete: result.complete ?? null, reason: result.reason ?? null });
+}
+
+async function signedInUserId(req: Request, env: Env): Promise<string | null> {
+  const authorization = req.headers.get('authorization') ?? '';
+  if (!/^Bearer\s+\S+$/i.test(authorization)) return null;
+  const userResponse = await fetch(`${env.SUPABASE_URL!}/auth/v1/user`, {
+    headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY!, Authorization: authorization },
+  });
+  if (userResponse.status === 401 || userResponse.status === 403) return null;
+  if (!userResponse.ok) throw new Error(`auth_user_${userResponse.status}`);
+  const user = (await userResponse.json()) as { id?: string };
+  return user.id && /^[0-9a-f-]{36}$/i.test(user.id) ? user.id : null;
+}
+
+/** The Schwab login belongs to one person; everyone else is turned away. */
+async function requireSchwabOwner(req: Request, env: Env): Promise<Response | null> {
+  if (!hasSupabase(env) || !env.SCHWAB_OWNER_USER_ID) return json({ error: 'schwab_owner_not_configured' }, 503);
+  const userId = await signedInUserId(req, env);
+  if (!userId) return json({ error: 'unauthorized' }, 401);
+  return userId === env.SCHWAB_OWNER_USER_ID ? null : json({ error: 'forbidden' }, 403);
 }
 
 async function handleEtfHoldingsRefresh(req: Request, env: Env): Promise<Response> {
@@ -905,8 +928,10 @@ async function handleHistory(url: URL, env: Env, ctx: ExecutionContext): Promise
   if (hasSupabase(env)) {
     const bounds = symbols.map((symbol) => historyBoundsForSymbol(symbol, range, startDates, endDates, defaultStartDate, defaultEndDate));
     try {
-      const dbSeries = await readDailyPriceSeries(env, bounds);
-      const missingRanges = await readDailyPriceMissingRanges(env, bounds, calendarSymbol);
+      const [dbSeries, missingRanges] = await Promise.all([
+        readDailyPriceSeries(env, bounds),
+        readDailyPriceMissingRanges(env, bounds, calendarSymbol),
+      ]);
       if (missingRanges.length === 0) {
         await Promise.all(dbSeries.map((item) => updateTrackedSymbolFromSeries(env, item)));
         return json({
@@ -1017,13 +1042,17 @@ async function handlePriceHistory(url: URL, env: Env): Promise<Response> {
   return json({ series, cache: 'miss' });
 }
 
-function handleSchwabAuthorizeUrl(url: URL, env: Env): Response {
-  return json({ authorizationUrl: buildSchwabAuthorizeUrl(env, url.searchParams.get('state') ?? undefined) });
+async function handleSchwabAuthorizeUrl(env: Env): Promise<Response> {
+  return json({ authorizationUrl: buildSchwabAuthorizeUrl(env, await createSchwabOAuthState(env)) });
 }
 
-async function handleSchwabCallback(url: URL, env: Env): Promise<Response> {
+async function handleSchwabCallback(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (!await isValidSchwabOAuthState(env, url.searchParams.get('state') ?? '')) {
+    return json({ error: 'invalid_oauth_state', message: '授权链接已过期或不是由本应用发起，请回到数据健康页重新授权。' }, 403);
+  }
   const code = url.searchParams.get('code') ?? '';
-  const token = await exchangeSchwabAuthorizationCode(env, code);
+  await exchangeSchwabAuthorizationCode(env, code);
+  ctx.waitUntil(runSchwabSync(env));
   const body = [
     '<!doctype html>',
     '<meta charset="utf-8">',

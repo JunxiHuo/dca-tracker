@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   fetchSchwabAuthStatus,
   fetchSchwabAuthorizeUrl,
+  fetchSchwabSyncStatus,
   type SchwabAuthStatus,
 } from '@/lib/schwab';
 import { LOCAL_MODE } from '@/lib/localMode';
@@ -18,6 +19,17 @@ export function useSchwabAuthStatus() {
     },
     // Provider authorization is owner maintenance; a read-only share skips it.
     enabled: !READ_ONLY_SHARE,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+}
+
+export function useSchwabSyncStatus() {
+  return useQuery({
+    queryKey: ['schwab_sync_status'],
+    queryFn: fetchSchwabSyncStatus,
+    enabled: !LOCAL_MODE && !READ_ONLY_SHARE,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     retry: false,

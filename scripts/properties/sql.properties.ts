@@ -364,4 +364,17 @@ property('coverage reports exactly the benchmark days a ticker lacks (0065)', [
   return missing === expected && Math.abs(coverage - (1 - expected / spyDays.length)) < 1e-4;
 }, RUNS);
 
+example('the automatic Schwab sync books for the named user only, once, and only for the Worker (0068)', () => {
+  const rows = lit(payload([{ day: 0, side: 'buy', ticker: 'AAA', shares: 2, cents: 100 }]));
+  const cash = lit([{ source_index: 2, effective_date: date(0), event_type: 'broker_deposit', usd_amount: 5, source_amount: 5, source_action: 'Wire Received', duplicate_ordinal: 1, import_key: 'c' }]);
+  const call = (trades = rows) => `sync_schwab_ledger('${A}', ${trades}, ${cash})`;
+  const worker = `${OWNER} drop table if exists tmp_portfolio_ledger_trades, tmp_portfolio_ledger_cash_events; set local role service_role; set local request.jwt.claim.sub = '';`;
+  const oversold = lit(payload([{ day: 1, side: 'sell', ticker: 'AAA', shares: 3, cents: 100 }], 's'));
+  const out = db.run(`${USERS}${as(A)}${attempt(`select ${call()}`)} ${ANON}${attempt(`select ${call()}`)}
+    ${worker} select ${call()}->>'added'; ${worker} select ${call()}->>'added'; ${worker} ${attempt(`select ${call(oversold)}`)}
+    ${OWNER} select count(*) || '|' || count(*) filter (where t.user_id = '${A}' and import_source = 'schwab' and a.broker = 'schwab') from transactions t left join accounts a on a.id = account_id;
+    select count(*) from cashflows where user_id = '${A}';`);
+  return out.join() === '42501,42501,2,0,23514,1|1,1';
+});
+
 finish();

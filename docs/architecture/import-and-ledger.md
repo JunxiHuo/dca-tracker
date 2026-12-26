@@ -1,5 +1,16 @@
 # Import and Portfolio Ledger Contract
 
+## 2026-12-24 changes — automatic Schwab sync
+
+- The quote Worker reads the owner's Schwab transactions, writes them as rows
+  of a Schwab CSV, and books them through `schwabLedgerImportAdapter` and
+  `sync_schwab_ledger` (0068), a service-role wrapper around
+  `import_portfolio_ledger` in append mode. Operation: `workers/quote/README.md`.
+- API and CSV rows can carry different import keys for one event, so
+  `matchSchwabRows` (`src/lib/schwabSync.ts`) compares date, kind, ticker,
+  shares and cash. The CSV import uses it too and marks synced rows as
+  duplicates.
+
 ## 2026-09-29 changes — statement-anchored append
 
 - IBKR's "FX Translations P&L" is a period aggregate booked on the export's

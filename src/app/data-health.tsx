@@ -23,7 +23,7 @@ import {
   usePerformanceCacheStatus,
   useRefreshPerformanceCache,
 } from '@/hooks/usePerformanceCache';
-import { useSchwabAuthStatus, useSchwabReauthorize } from '@/hooks/useSchwabAuth';
+import { useSchwabAuthStatus, useSchwabReauthorize, useSchwabSyncStatus } from '@/hooks/useSchwabAuth';
 import type { SchwabAuthStatus } from '@/lib/schwab';
 import { supabase } from '@/lib/supabase';
 import { backfillTrackedTargets, type BackfillRunProgress } from '@/lib/trackedSymbols';
@@ -85,6 +85,7 @@ export function DataHealthPage() {
   const ledger = useLedger({ live: true });
   const [backfillProgress, setBackfillProgress] = useState<BackfillRunProgress | null>(null);
   const schwabAuth = useSchwabAuthStatus();
+  const schwabSync = useSchwabSyncStatus();
   const reauthorize = useSchwabReauthorize();
 
   const priceRows = useQuery<TrackedSymbolCoverageRow[]>({
@@ -332,9 +333,9 @@ export function DataHealthPage() {
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                <CardTitle className="text-lg">行情授权（Schwab）</CardTitle>
+                <CardTitle className="text-lg">Schwab 授权与交易同步</CardTitle>
                   <CardDescription className="text-xs">
-                    Schwab refresh token 有效期 7 天，过期后行情自动降级到 Yahoo 备用源。失效时点「重新授权」跳转 Schwab 登录，回调会写回新 token。
+                    Schwab refresh token 有效期 7 天，过期后行情自动降级到 Yahoo 备用源，交易同步暂停。失效时点「重新授权」跳转 Schwab 登录，漏掉的交易会自动补上。
                   </CardDescription>
                 </div>
                 {!READ_ONLY_SHARE && <Button
@@ -372,6 +373,27 @@ export function DataHealthPage() {
                 value={schwabAuth.data?.message ?? '无'}
                 tone={schwabAuth.data?.message ? 'warn' : 'ok'}
               />
+              {!READ_ONLY_SHARE && (
+                <>
+                  <StatusLine
+                    label="交易同步"
+                    value={schwabSync.isLoading ? '检测中…' : schwabSync.isError ? '状态未知' : schwabSync.data?.message ?? '尚未运行'}
+                    tone={schwabSync.data ? { ok: 'ok' as const, stopped: 'bad' as const, error: 'bad' as const }[schwabSync.data.state] : 'warn'}
+                  />
+                  <StatusLine
+                    label="上次同步成功"
+                    value={schwabSync.data?.lastSuccessAt ? new Date(schwabSync.data.lastSuccessAt).toLocaleString('zh-CN') : '—'}
+                  />
+                  {(schwabSync.data?.issues ?? []).map((issue) => (
+                    <StatusLine
+                      key={issue.id}
+                      label={`未入账 · ${issue.date} ${issue.type}`}
+                      value={`${issue.description || '无说明'}：${issue.reason}`}
+                      tone="warn"
+                    />
+                  ))}
+                </>
+              )}
             </CardContent>
           </Card>
         )}

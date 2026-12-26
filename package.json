@@ -28,7 +28,7 @@
     "test:ibkr-ytd": "node --experimental-strip-types scripts/verify-ibkr-ytd-import.ts",
     "test:portfolio-multi-currency": "node scripts/verify-portfolio-multi-currency.mjs",
     "test:portfolio-ledger-migration": "node scripts/verify-portfolio-ledger-migration.mjs",
-    "test:schwab": "node scripts/verify-schwab-market-data.mjs",
+    "test:schwab": "node scripts/verify-schwab-market-data.mjs && node scripts/verify-schwab-sync.mjs",
     "schwab:oauth": "node scripts/schwab-oauth.mjs",
     "schwab:refresh": "node scripts/refresh-schwab-token.mjs",
     "test:ui": "node --experimental-strip-types scripts/verify-ui-behavior.mjs && node --experimental-strip-types scripts/verify-performance-calendar.ts && node --experimental-strip-types scripts/verify-price-loading.mjs && node --experimental-strip-types scripts/verify-market-clock.mjs",

@@ -33,6 +33,7 @@ import { useAccounts, useCashflows } from '@/hooks/usePortfolio';
 import { normalizeSymbol } from '@/lib/symbols';
 import { classifySchwabSymbol } from '@/lib/schwabTransactions';
 import etfHoldings from '@/data/etf-holdings.json';
+import { matchSchwabRows, schwabItemRow, schwabLedgerRows } from '@/lib/schwabSync';
 import { ledgerEventChip } from '@/lib/ledgerEvents';
 import {
   accountLedgerEntries,
@@ -156,6 +157,8 @@ export function PortfolioImportTools({ transactions }: Props) {
   const [fixingRow, setFixingRow] = useState<number | null>(null);
   // Keep a draft across wizard steps without re-rendering the file on every key.
   const fixDraft = useRef<FixDraft>({});
+  // Rows of the file the automatic Schwab sync already booked under another key.
+  const syncedKeys = useRef<string[]>([]);
 
   function auditOptions(nextMode: ImportMode, nextSource: ImportSource): AuditOptions {
     // The statement anchor needs the account's full current ledger; while it
@@ -163,7 +166,7 @@ export function PortfolioImportTools({ transactions }: Props) {
     const ledgerReady = !cashflowsLoading && !cashflowsError && !accounts.isLoading && !accounts.isError;
     setPreviewHasLedger(ledgerReady);
     const accountIds = new Set((accounts.data ?? []).filter((account) => account.broker === nextSource).map((account) => account.id));
-    const keys = new Set<string>();
+    const keys = new Set<string>(syncedKeys.current);
     for (const row of transactions) if (row.import_source === nextSource && row.import_key) keys.add(row.import_key);
     for (const row of cashflows) if (row.import_source === nextSource && row.import_key) keys.add(row.import_key);
     return {
@@ -173,7 +176,19 @@ export function PortfolioImportTools({ transactions }: Props) {
     };
   }
 
+  function findSyncedKeys(adapter: PortfolioImportAdapter, input: ImportInput): string[] {
+    if (adapter.source !== 'schwab') return [];
+    const { trades, cash_events } = adapter.normalize(adapter.parse(input));
+    const rows = [...trades, ...cash_events].map(schwabItemRow);
+    const { present } = matchSchwabRows(rows, schwabLedgerRows(
+      transactions.filter((row) => row.import_source === 'schwab'),
+      cashflows.filter((row) => row.import_source === 'schwab'),
+    ));
+    return [...present].map((index) => rows[index].key!);
+  }
+
   function clearState() {
+    syncedKeys.current = [];
     setFileInfo(null);
     fileRun.current += 1;
     setFileData(null);
@@ -243,6 +258,7 @@ export function PortfolioImportTools({ transactions }: Props) {
         setError('这是 TradingView 组合文件：它由手工录入，只作为导出目标，不写入账本。请导入 Schwab / IBKR 券商文件，再用「导出 TradingView」生成可导入 TradingView 的文件。');
         return;
       }
+      syncedKeys.current = findSyncedKeys(adapter, input);
       const nextPreview = adapter.audit(input, auditOptions('append', adapter.source));
       setFileData({ input, adapter });
       setPreview(nextPreview);

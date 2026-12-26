@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,6 +27,7 @@ try {
     { stdio: 'pipe' },
   );
 
+  await symlink(path.join(root, 'node_modules'), path.join(outDir, 'node_modules'));
   const compiledDir = path.join(outDir, 'workers/quote/src');
   const mod = await import(path.join(compiledDir, 'marketData.js'));
   const calendarMod = await import(path.join(compiledDir, 'nyseCalendar.js'));
@@ -448,11 +449,19 @@ try {
   };
   try {
     mod.resetSchwabClientForTests();
-    const callback = await workerMod.default.fetch(
-      new Request('https://worker.test/api/schwab/oauth/callback?code=auth-code'),
+    const callbackWith = (state) => workerMod.default.fetch(
+      new Request(`https://worker.test/api/schwab/oauth/callback?code=auth-code&state=${state}`),
       { ...env, ALLOWED_ORIGINS: '*', SCHWAB_TOKEN_STORE: tokenStore, QUOTE_CACHE: { get: async () => null, put: async () => {} } },
       { waitUntil: () => {} },
     );
+    const state = await mod.createSchwabOAuthState(env);
+    const stale = await mod.createSchwabOAuthState(env, Date.now() - 11 * 60_000);
+    const forged = await mod.createSchwabOAuthState({ ...env, SCHWAB_CLIENT_SECRET: 'someone-else' });
+    for (const bad of ['', 'x', stale, forged, state.replace(/^\d/, '9')]) {
+      assert.equal((await callbackWith(bad)).status, 403, 'OAuth callback refuses a login the owner did not start');
+    }
+    assert.equal(storedTokens.size, 0, 'a refused login stores no token');
+    const callback = await callbackWith(state);
     const html = await callback.text();
     assert.equal(callback.status, 200, 'OAuth callback succeeds');
     assert.equal(storedTokens.get('schwab:refresh_token'), 'callback-refresh-token', 'OAuth callback stores refresh token in KV');
@@ -1007,13 +1016,15 @@ async function importCompiledWorker(outDir) {
     nyseCalendar: pathToFileURL(path.join(outDir, 'nyseCalendar.js')).href,
     etfHoldings: pathToFileURL(path.join(outDir, 'etfHoldings.js')).href,
     ledgerPerformance: pathToFileURL(path.join(outDir, 'ledgerPerformance.js')).href,
+    schwabSync: pathToFileURL(path.join(outDir, 'schwabSync.js')).href,
   };
   const source = await readFile(indexPath, 'utf8');
   const loadableSource = source
     .replace(/from '\.\/marketData(?:\.js)?';/g, `from '${importUrls.marketData}';`)
     .replace(/from '\.\/nyseCalendar(?:\.js)?';/g, `from '${importUrls.nyseCalendar}';`)
     .replace(/from '\.\/etfHoldings(?:\.js)?';/g, `from '${importUrls.etfHoldings}';`)
-    .replace(/from '\.\/ledgerPerformance(?:\.js)?';/g, `from '${importUrls.ledgerPerformance}';`);
+    .replace(/from '\.\/ledgerPerformance(?:\.js)?';/g, `from '${importUrls.ledgerPerformance}';`)
+    .replace(/from '\.\/schwabSync(?:\.js)?';/g, `from '${importUrls.schwabSync}';`);
   return import(`data:text/javascript;charset=utf-8,${encodeURIComponent(loadableSource)}`);
 }
 
